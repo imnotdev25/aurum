@@ -1,0 +1,81 @@
+# mode | packs | risky(0/1) | text
+# Seed set for the local intent classifier. User corrections from the ledger are added at startup.
+chat |  | 0 | hi there
+chat |  | 0 | thanks, that helped a lot
+chat |  | 0 | what do you think about functional programming?
+chat |  | 0 | explain the difference between a process and a thread
+chat |  | 0 | write a short email to my team about the offsite
+chat |  | 0 | tell me a joke about programmers
+chat |  | 0 | brainstorm names for a coffee shop
+chat |  | 0 | how are you today
+chat |  | 0 | summarize this paragraph for me
+chat |  | 0 | what is a monad in simple terms
+chat |  | 0 | help me write a cover letter
+chat |  | 0 | ok cool
+chat |  | 0 | give me feedback on this idea for a todo app
+chat |  | 0 | translate good morning to spanish
+chat | interact | 0 | help me choose between two names for my project, ask me questions
+chat |  | 0 | what's the difference between tcp and udp
+chat |  | 0 | write a haiku about autumn
+chat |  | 0 | explain recursion like i'm five
+chat |  | 0 | can you rephrase this sentence to sound more formal
+chat |  | 0 | what's a good way to learn rust
+code | search,fs | 0 | fix the null pointer bug in user_service.go
+code | search,fs,shell | 0 | the tests are failing, can you fix them
+code | search,fs | 0 | refactor the auth module to use dependency injection
+code | search | 0 | where is the config file loaded in this repo
+code | search | 0 | find all usages of parseConfig
+code | fs | 0 | add a docstring to main.py
+code | fs,shell | 0 | implement a /health endpoint and run the tests
+code | shell | 0 | run the build and tell me what fails
+code | git | 0 | what changed in the last commit
+code | git | 0 | show me the git diff for this branch
+code | git,shell | 0 | commit these changes with a good message
+code | search,fs | 0 | rename getUserName to getUsername everywhere
+code | fs | 0 | create a dockerfile for this project
+code | shell | 0 | install the dependencies and start the dev server
+code | search,fs | 0 | why does this function throw a TypeError
+code | fs,shell | 0 | write unit tests for the parser package
+code | search,fs | 0 | explain how routing works in this codebase
+code | search | 0 | which file defines the User struct
+code | fs,shell | 1 | delete the build directory and all generated files
+code | git,shell | 1 | force push my branch to origin
+code | git,shell | 1 | reset the repo hard to the last commit
+code | shell | 1 | drop the users table in the local database
+code | shell | 1 | deploy this to production
+code | fs,shell | 1 | remove all the log files recursively
+code | fs | 1 | overwrite the production config with these values
+code | shell | 1 | wipe the database and reseed it
+code | search,fs | 0 | add pagination to the users api endpoint
+code | fs | 0 | update the readme with install instructions
+code | shell | 0 | cargo build is failing with a linker error
+code | search,fs,shell | 0 | upgrade the project to go 1.27 and fix compile errors
+code | fs,interact | 0 | set up a linter, let me pick which one
+code | git | 0 | who last modified handlers.ts
+code | search,fs | 0 | the login button doesn't work, debug it
+code | shell | 0 | run pytest with coverage
+code | fs | 0 | fix the typo in src/utils.ts
+code | search,fs | 0 | convert this callback code to async await
+code | shell,fs | 0 | benchmark the json parser and optimize it
+code | search,fs | 0 | there's a race condition in the worker pool, find it
+code | shell | 0 | npm install fails with a peer dependency error
+research | web | 0 | research the latest rust async runtimes and compare them
+research | web | 0 | what are the current best practices for kubernetes autoscaling
+research | web | 0 | find papers on retrieval augmented generation from 2026
+research | web | 0 | compare postgres vs mysql for analytics workloads with sources
+research | web | 0 | what's new in the latest go release
+research | web | 0 | summarize this article https://example.com/post
+research | web | 0 | survey the state of ai coding agents and their problems
+research | web | 0 | pros and cons of htmx versus react, cite sources
+research | web | 0 | who maintains the ripgrep project now
+research | web | 0 | look up the pricing for aws lambda
+research | web | 0 | investigate why people are moving off terraform
+research | web,interact | 0 | research laptop options for me and let me pick
+research | web | 0 | what are the alternatives to redis in 2026
+research | web | 0 | read the docs for the anthropic messages api and explain tool use
+research | web,search | 0 | compare our implementation with the approach described in this paper
+research | web | 0 | benchmark results for local llms on coding tasks
+research | web | 0 | news about the webassembly component model
+research | web | 0 | how does jepa work, find sources
+research | web | 0 | what is the market share of electric cars this year
+research | web | 0 | gather recent reviews of the framework laptop
