@@ -9,7 +9,8 @@
 [![CI](https://github.com/imnotdev25/aurum/actions/workflows/ci.yml/badge.svg)](https://github.com/imnotdev25/aurum/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/imnotdev25/aurum?color=f5c451&label=release)](https://github.com/imnotdev25/aurum/releases)
 [![Go Version](https://img.shields.io/badge/Go-1.27+-00ADD8?logo=go&logoColor=white)](https://go.dev/)
-[![MCP & ACP](https://img.shields.io/badge/MCP%20%2B%20ACP-supported-56d4dd)](docs/tools-and-code-intel.md)
+[![Docs](https://img.shields.io/badge/docs-aurum--docs--njb.pages.dev-f5c451)](https://aurum-docs-njb.pages.dev)
+[![MCP & ACP](https://img.shields.io/badge/MCP%20%2B%20ACP-supported-56d4dd)](https://aurum-docs-njb.pages.dev/#/tools-and-code-intel)
 [![Single Binary](https://img.shields.io/badge/binary-zero--deps-69db7c)](Makefile)
 
 ![aurum terminal demo](docs/demo.gif)
@@ -176,20 +177,14 @@ docs/                    Publishable Docsify documentation site
 
 ## Documentation
 
-Full guides live in [`docs/`](docs/README.md) (and [`FEATURES.md`](FEATURES.md) tracks built-in status):
+Live docs site: **[aurum-docs-njb.pages.dev](https://aurum-docs-njb.pages.dev)** ([`FEATURES.md`](FEATURES.md) tracks built-in status):
 
-- [`docs/getting-started.md`](docs/getting-started.md) — Setup, providers, and CLI flags
-- [`docs/configuration.md`](docs/configuration.md) — `config.toml`, status line, and harness customization
-- [`docs/tools-and-code-intel.md`](docs/tools-and-code-intel.md) — AST `code_tree`, BM25, LSP, Refinery, and MCP
-- [`docs/agents-and-workflows.md`](docs/agents-and-workflows.md) — Sub-agents, pipelines, and git worktrees
-- [`docs/hooks-and-tasks.md`](docs/hooks-and-tasks.md) — Shell hooks, Agent Hooks, and inbuilt Task Manager
-- [`docs/queues-cron-and-hatchet.md`](docs/queues-cron-and-hatchet.md) — Local FIFO queue, `/btw`, and Hatchet Cloud / self-hosted
-- [`docs/sandboxes.md`](docs/sandboxes.md) — Local OS, Docker, Cloud, and Brickie sandboxes
-- [`docs/memory-and-taste.md`](docs/memory-and-taste.md) — Memory layers, instant exit, and `TASTE.md`
-- [`docs/commands-and-eval.md`](docs/commands-and-eval.md) — Commands, shortcuts, and router ECE evaluation
-
-To preview the documentation site locally:
-
-```bash
-python3 -m http.server -d docs 4000
-```
+- [Getting Started](https://aurum-docs-njb.pages.dev/#/getting-started) — Setup, providers, and CLI flags
+- [Configuration & Providers](https://aurum-docs-njb.pages.dev/#/configuration) — `config.toml`, status line, and harness customization
+- [Tools, AST, LSP & MCP](https://aurum-docs-njb.pages.dev/#/tools-and-code-intel) — AST `code_tree`, BM25, LSP, Refinery, and MCP
+- [Agents, Workflows & Worktrees](https://aurum-docs-njb.pages.dev/#/agents-and-workflows) — Sub-agents, pipelines, and git worktrees
+- [Hooks, Agent Hooks & Tasks](https://aurum-docs-njb.pages.dev/#/hooks-and-tasks) — Shell hooks, Agent Hooks, and inbuilt Task Manager
+- [Queues, /btw & Hatchet](https://aurum-docs-njb.pages.dev/#/queues-cron-and-hatchet) — Local FIFO queue, `/btw`, and Hatchet Cloud / self-hosted
+- [Sandboxes & Brickie](https://aurum-docs-njb.pages.dev/#/sandboxes) — Local OS, Docker, Cloud, and Brickie sandboxes
+- [Memory, Episodes & Taste](https://aurum-docs-njb.pages.dev/#/memory-and-taste) — Memory layers, instant exit, and `TASTE.md`
+- [Commands & Router Eval](https://aurum-docs-njb.pages.dev/#/commands-and-eval) — Commands, shortcuts, and router ECE evaluation
