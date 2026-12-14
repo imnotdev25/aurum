@@ -81,7 +81,7 @@ func trainFromExamples(all []Example) *Router {
 	var labeled []Example
 	var LX []map[int]float64
 	for _, e := range all {
-		c := slices.Index(Modes, e.Mode)
+		c := slices.Index(Modes, NormalizeMode(e.Mode))
 		if c < 0 {
 			continue
 		}

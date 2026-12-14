@@ -4,11 +4,14 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"strconv"
 	"strings"
+
+	"github.com/bhavik/aurum/internal/tui"
 )
 
 // Stdin is shared by the REPL and pickers so buffered input is never lost.
@@ -40,7 +43,7 @@ var askTool = Tool{
 	},
 }
 
-// Pick shows options in fzf when available, otherwise a numbered list.
+// Pick shows options in fzf when available, otherwise an interactive TUI picker or numbered list.
 // With allowFree, typing text that matches nothing returns the typed text.
 func Pick(prompt string, options []string, allowFree bool) (string, error) {
 	if Has("fzf") {
@@ -62,6 +65,14 @@ func Pick(prompt string, options []string, allowFree bool) (string, error) {
 		}
 		return lines[0], nil
 	}
+	if chosen, err := tui.PickList(prompt, options, allowFree, false); err == nil {
+		if len(chosen) > 0 {
+			return chosen[0], nil
+		}
+		return "", fmt.Errorf("selection cancelled")
+	} else if !errors.Is(err, tui.ErrUnsupportedTTY) {
+		return "", err
+	}
 	fmt.Fprintln(os.Stderr, prompt)
 	for i, o := range options {
 		fmt.Fprintf(os.Stderr, "  %d) %s\n", i+1, o)
@@ -78,7 +89,7 @@ func Pick(prompt string, options []string, allowFree bool) (string, error) {
 	return line, nil
 }
 
-// PickMulti lets the user mark several options (tab in fzf, or "1 3 5-7").
+// PickMulti lets the user mark several options (tab in fzf/TUI picker, or "1 3 5-7").
 func PickMulti(prompt string, options []string) ([]string, error) {
 	if Has("fzf") {
 		out, err := fzf([]string{"--multi", "--height=50%", "--reverse", "--border", "--prompt", prompt + " (tab marks) > "}, options)
@@ -86,6 +97,11 @@ func PickMulti(prompt string, options []string) ([]string, error) {
 			return nil, fmt.Errorf("selection cancelled")
 		}
 		return strings.Split(strings.TrimRight(out, "\n"), "\n"), nil
+	}
+	if chosen, err := tui.PickList(prompt, options, false, true); err == nil {
+		return chosen, nil
+	} else if !errors.Is(err, tui.ErrUnsupportedTTY) {
+		return nil, err
 	}
 	fmt.Fprintln(os.Stderr, prompt)
 	for i, o := range options {
@@ -125,10 +141,17 @@ func ParseIndexes(s string) []int {
 	return out
 }
 
-// PickFiles lets the user fuzzy-select files with a preview pane.
+// PickFiles lets the user fuzzy-select files with a preview pane or in-TUI picker.
 func PickFiles(cwd string) ([]string, error) {
 	files := ListFiles(cwd)
 	if !Has("fzf") {
+		if len(files) > 0 {
+			if chosen, err := tui.PickList("attach files", files, true, true); err == nil {
+				return chosen, nil
+			} else if !errors.Is(err, tui.ErrUnsupportedTTY) {
+				return nil, nil
+			}
+		}
 		fmt.Fprint(os.Stderr, "file path(s), space separated: ")
 		line, _ := Stdin.ReadString('\n')
 		return strings.Fields(line), nil

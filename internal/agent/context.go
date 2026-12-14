@@ -48,6 +48,11 @@ func (a *Agent) Context() ContextInfo {
 			switch b.Type {
 			case "text":
 				p = b.Text
+			case "image":
+				k, p = "image", "[image]"
+				if b.Source != nil {
+					p = "[image: " + b.Source.MediaType + "]"
+				}
 			case "tool_use":
 				k, p = "call "+b.Name, b.Name+" "+string(b.Input)
 			case "tool_result":
@@ -270,14 +275,17 @@ func (a *Agent) SaveEpisode(ctx context.Context) error {
 // SnapshotEpisodeAsync summarizes the current session snapshot in the background
 // without blocking interactive commands or exit.
 func (a *Agent) SnapshotEpisodeAsync() {
-	if a == nil || a.Memory == nil || a.depth > 0 || len(a.history) < 4 || a.Provider == nil || len(a.history) == a.episodeLen {
+	if a == nil || a.Memory == nil || a.depth > 0 || a.Provider == nil {
 		return
 	}
-	a.episodeLen = len(a.history)
+	hist := a.HistorySnapshot()
+	if len(hist) < 4 || len(hist) == a.episodeLen {
+		return
+	}
+	a.episodeLen = len(hist)
 	sessID := a.Session
 	cwd := a.Tools.Cwd
-	fallbackTitle := or(a.SessionTitle, title(a.history))
-	hist := slices.Clone(a.history)
+	fallbackTitle := or(a.SessionTitle, title(hist))
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()

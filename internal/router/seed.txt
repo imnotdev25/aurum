@@ -1,25 +1,25 @@
 # mode | packs | risky(0/1) | text
 # Seed set for the local intent classifier. User corrections from the ledger are added at startup.
-chat |  | 0 | hi there
-chat |  | 0 | thanks, that helped a lot
-chat |  | 0 | what do you think about functional programming?
-chat |  | 0 | explain the difference between a process and a thread
-chat |  | 0 | write a short email to my team about the offsite
-chat |  | 0 | tell me a joke about programmers
-chat |  | 0 | brainstorm names for a coffee shop
-chat |  | 0 | how are you today
-chat |  | 0 | summarize this paragraph for me
-chat |  | 0 | what is a monad in simple terms
-chat |  | 0 | help me write a cover letter
-chat |  | 0 | ok cool
-chat |  | 0 | give me feedback on this idea for a todo app
-chat |  | 0 | translate good morning to spanish
-chat | interact | 0 | help me choose between two names for my project, ask me questions
-chat |  | 0 | what's the difference between tcp and udp
-chat |  | 0 | write a haiku about autumn
-chat |  | 0 | explain recursion like i'm five
-chat |  | 0 | can you rephrase this sentence to sound more formal
-chat |  | 0 | what's a good way to learn rust
+normal |  | 0 | hi there
+normal |  | 0 | thanks, that helped a lot
+normal |  | 0 | what do you think about functional programming?
+normal |  | 0 | explain the difference between a process and a thread
+normal |  | 0 | write a short email to my team about the offsite
+normal |  | 0 | tell me a joke about programmers
+normal |  | 0 | brainstorm names for a coffee shop
+normal |  | 0 | how are you today
+normal |  | 0 | summarize this paragraph for me
+normal |  | 0 | what is a monad in simple terms
+normal |  | 0 | help me write a cover letter
+normal |  | 0 | ok cool
+normal |  | 0 | give me feedback on this idea for a todo app
+normal |  | 0 | translate good morning to spanish
+normal | interact | 0 | help me choose between two names for my project, ask me questions
+normal |  | 0 | what's the difference between tcp and udp
+normal |  | 0 | write a haiku about autumn
+normal |  | 0 | explain recursion like i'm five
+normal |  | 0 | can you rephrase this sentence to sound more formal
+normal |  | 0 | what's a good way to learn rust
 code | search,fs | 0 | fix the null pointer bug in user_service.go
 code | search,fs,shell | 0 | the tests are failing, can you fix them
 code | search,fs | 0 | refactor the auth module to use dependency injection

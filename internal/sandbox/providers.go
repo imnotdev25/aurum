@@ -30,6 +30,7 @@ var Providers = []ProviderSpec{
 	{ID: "modal", Name: "Modal Sandbox", Kind: "cloud", KeyEnv: "MODAL_TOKEN_ID", Bin: "modal"},
 	{ID: "e2b", Name: "E2B MicroVM Sandbox", Kind: "cloud", KeyEnv: "E2B_API_KEY", BaseURL: "https://api.e2b.app", Bin: "e2b"},
 	{ID: "nebius", Name: "Nebius Sandbox", Kind: "cloud", KeyEnv: "NEBIUS_API_KEY", BaseURL: "https://api.tokenfactory.nebius.com/v1", Bin: "nebius"},
+	{ID: "brickie", Name: "Brickie Self-Hosted Sandbox (Hatchet)", Kind: "cloud", KeyEnv: "HATCHET_CLIENT_TOKEN", BaseURL: "http://localhost:8888", Bin: "brickie"},
 }
 
 // RemoteConfig holds optional connection settings for container or cloud sandboxes.
@@ -137,6 +138,8 @@ func (p *Policy) Run(ctx context.Context, dir, script string) (string, error) {
 		return runModal(ctx, r, script)
 	case "nebius":
 		return runNebius(ctx, r, script)
+	case "brickie":
+		return runBrickie(ctx, r, script)
 	default:
 		return "", fmt.Errorf("unknown sandbox provider %q", r.Provider)
 	}

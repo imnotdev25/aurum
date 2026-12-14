@@ -26,14 +26,15 @@ const (
 	ApproveAuto   ApprovalMode = "auto"   // reserved future feature
 )
 
-// ParseApprovalMode normalizes a config/flag value. Empty defaults to manual;
-// "auto" is reserved and falls back to manual with ok=false.
+// ParseApprovalMode normalizes a config/flag value. Empty defaults to manual.
 func ParseApprovalMode(s string) (ApprovalMode, bool) {
 	switch ApprovalMode(strings.ToLower(strings.TrimSpace(s))) {
 	case "", ApproveManual:
 		return ApproveManual, true
 	case ApproveEdit:
 		return ApproveEdit, true
+	case ApproveAuto:
+		return ApproveAuto, true
 	default:
 		return ApproveManual, false
 	}
@@ -58,14 +59,18 @@ type Context struct {
 	ConfirmAction func(kind, target, detail string) bool
 	// OnFeedback records user accept/reject decisions for taste learning.
 	OnFeedback func(approved bool, kind, target, detail string)
+	// SafetyCheck classifies proposed actions when Approve == ApproveAuto
+	// ("allow", "ask", or "block", plus risk score and reason).
+	SafetyCheck func(kind, target, detail string) (verdict string, risk float64, reason string)
 	// Snapshot is called with an absolute path before a tool modifies it (for /undo).
 	Snapshot func(path string)
 	Todos    []Todo
 	OnTodos  func([]Todo)
-	Sandbox  *sandbox.Policy // nil runs commands unsandboxed
-	Tasks    *tasks.Manager  // nil disables background commands
-	Memory   Memory          // nil disables remember/recall
-	LSP      LSP             // nil disables lsp tool
+	Sandbox   *sandbox.Policy // nil runs commands unsandboxed
+	Tasks     *tasks.Manager  // nil disables background commands
+	TaskBoard *tasks.Board    // nil disables persistent project task manager
+	Memory    Memory          // nil disables remember/recall
+	LSP       LSP             // nil disables lsp tool
 
 	readCache *readCache
 }
@@ -116,6 +121,29 @@ func (tc *Context) Authorize(kind, target, detail string) error {
 		needPrompt = true
 	case ApproveEdit:
 		needPrompt = kind != "edit"
+	case ApproveAuto:
+		if tc.SafetyCheck != nil {
+			verdict, risk, reason := tc.SafetyCheck(kind, target, detail)
+			switch verdict {
+			case "allow":
+				if tc.OnFeedback != nil {
+					tc.OnFeedback(true, kind, target, fmt.Sprintf("[auto allow %.2f] %s", risk, reason))
+				}
+				return nil
+			case "block":
+				if tc.OnFeedback != nil {
+					tc.OnFeedback(false, kind, target, fmt.Sprintf("[auto block %.2f] %s", risk, reason))
+				}
+				return fmt.Errorf("blocked in auto mode (%s, risk=%.2f): %s", reason, risk, target)
+			default:
+				needPrompt = true
+				if reason != "" {
+					detail = fmt.Sprintf("%s\n[auto safety · risk %.2f · %s]", detail, risk, reason)
+				}
+			}
+		} else {
+			needPrompt = kind == "shell" || kind == "spawn" || kind == "mcp"
+		}
 	case "":
 		// Unset in unit tests: keep historic behavior (only explicit shell Ask or spawn prompts).
 		needPrompt = kind == "shell" || kind == "spawn"
@@ -161,7 +189,7 @@ type Tool struct {
 
 // All returns every built-in tool.
 func All() []Tool {
-	return []Tool{listTool, todoTool, rememberTool, recallTool, codeTreeTool, bm25SearchTool, lspTool, grepTool, findTool, readTool, writeTool, editTool, bashTool, taskOutputTool, taskKillTool, gitTool, searchTool, fetchTool, askTool}
+	return []Tool{listTool, todoTool, taskManagerTool, rememberTool, recallTool, codeTreeTool, bm25SearchTool, lspTool, grepTool, findTool, readTool, writeTool, editTool, bashTool, taskOutputTool, taskKillTool, gitTool, searchTool, fetchTool, askTool}
 }
 
 // ForPacks returns the tools belonging to any of the given packs.

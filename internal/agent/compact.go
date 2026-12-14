@@ -110,6 +110,12 @@ func render(h []provider.Message, limit int) string {
 			switch blk.Type {
 			case "text":
 				fmt.Fprintf(&b, "[%s] %s\n", m.Role, trunc(blk.Text, 4000))
+			case "image":
+				mime := "image"
+				if blk.Source != nil && blk.Source.MediaType != "" {
+					mime = blk.Source.MediaType
+				}
+				fmt.Fprintf(&b, "[%s] [attached %s]\n", m.Role, mime)
 			case "tool_use":
 				fmt.Fprintf(&b, "[tool call] %s %s\n", blk.Name, trunc(string(blk.Input), 500))
 			case "tool_result":

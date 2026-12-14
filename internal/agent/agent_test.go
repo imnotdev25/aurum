@@ -92,17 +92,31 @@ func TestCodeTurnEditsFile(t *testing.T) {
 	}
 }
 
-func TestChatTurnHasNoToolsButCanLoadPack(t *testing.T) {
+func TestNormalTurnHasNoToolsButCanLoadPackAndSuggestsCodeMode(t *testing.T) {
 	p := &scripted{responses: []provider.Response{toolUse("1", "load_pack", map[string]string{"pack": "fs"}), text("ok")}}
 	a, _ := newAgent(t, p)
 	if _, err := a.Turn(context.Background(), "hi there"); err != nil {
 		t.Fatal(err)
 	}
 	if n := len(p.requests[0].Tools); n != 1 || p.requests[0].Tools[0].Name != "load_pack" {
-		t.Fatalf("chat should start with only load_pack, got %d tools", n)
+		t.Fatalf("normal mode should start with only load_pack, got %d tools", n)
+	}
+	if !strings.Contains(p.requests[0].System, "<built_in_tools>") || !strings.Contains(p.requests[0].System, "code_tree") {
+		t.Fatalf("expected built-in tool instructions in agent system prompt:\n%s", p.requests[0].System)
 	}
 	if !toolNames(p.requests[1])["read_file"] {
 		t.Fatal("fs tools should be available after load_pack")
+	}
+
+	// Coding question while pinned to normal mode should inject the code-mode suggestion.
+	p2 := &scripted{responses: []provider.Response{text("use /mode code")}}
+	a2, _ := newAgent(t, p2)
+	a2.Pinned = "normal"
+	if _, err := a2.Turn(context.Background(), "help me debug this Go function"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(p2.requests[0].System, "code mode") || !strings.Contains(p2.requests[0].System, "/mode code") {
+		t.Fatalf("expected code-mode suggestion in system prompt, got:\n%s", p2.requests[0].System)
 	}
 }
 

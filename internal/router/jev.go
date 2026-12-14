@@ -18,7 +18,7 @@ import (
 // follows TypeSafe's published examples; responses are parsed defensively.
 
 var modeCriteria = map[string]string{
-	"chat":     "Conversation, explanation, writing or brainstorming that needs no tools",
+	"normal":   "General conversation, explanation, writing or brainstorming that needs no coding or research mode",
 	"code":     "Reading, writing, debugging, testing or running code in the local project",
 	"research": "Gathering and comparing information from the web or documents, with sources",
 }

@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"bytes"
@@ -22,6 +22,7 @@ import (
 	"github.com/bhavik/aurum/internal/router"
 	"github.com/bhavik/aurum/internal/runtime"
 	"github.com/bhavik/aurum/internal/sandbox"
+	"github.com/bhavik/aurum/internal/skills"
 	"github.com/bhavik/aurum/internal/tasks"
 	"github.com/bhavik/aurum/internal/tools"
 	"github.com/bhavik/aurum/internal/tui"
@@ -67,6 +68,9 @@ func (ap *app) command(name, args string) bool {
 		if m == "" {
 			m, _ = tools.Pick("mode", append(slices.Clone(router.Modes), "auto"), false)
 		}
+		if m != "" && m != "auto" {
+			m = router.NormalizeMode(m)
+		}
 		switch {
 		case m == "auto":
 			a.Pinned = ""
@@ -102,20 +106,26 @@ func (ap *app) command(name, args string) bool {
 		ap.mcpCommand(args)
 	case "hooks", "hook":
 		ap.hooksCommand(args)
+	case "agenthooks", "agent-hooks":
+		ap.agentHooksCommand(args)
+	case "tasks", "task":
+		ap.tasksCommand(args)
 	case "lsp":
 		ap.lspCommand(args)
 	case "worktree", "wt":
 		ap.worktreeCommand(args)
 	case "eval":
 		ap.evalCommand(args)
+	case "btw":
+		ap.btwCommand(args)
+	case "queue", "q-status":
+		ap.queueCommand(args)
+	case "harness", "prompt":
+		ap.harnessCommand(args)
+	case "safety":
+		ap.harnessCommand("safety " + args)
 	case "skills":
-		if len(ap.router.Skills) == 0 {
-			fmt.Println("no skills loaded (add one with /add skill)")
-		} else {
-			for _, s := range ap.router.Skills {
-				fmt.Printf("  %-20s %s (%s)\n", s.Name, s.Description, s.Path)
-			}
-		}
+		ap.skillsCommand(args)
 	case "memory":
 		ap.memoryCommand(args)
 	case "taste":
@@ -144,8 +154,16 @@ func (ap *app) command(name, args string) bool {
 		a.SnapshotEpisodeAsync()
 		a.Clear()
 		fmt.Println("new session")
+	case "fork":
+		ap.forkSession(args)
+	case "search":
+		ap.searchSessionsCommand(args)
 	case "sessions", "resume":
-		ap.pickSession(args)
+		if strings.HasPrefix(strings.TrimSpace(strings.ToLower(args)), "search ") {
+			ap.searchSessionsCommand(strings.TrimSpace(args)[len("search "):])
+		} else {
+			ap.pickSession(args)
+		}
 	case "agents":
 		ap.agentsCommand(args)
 	case "connect", "login":
@@ -154,8 +172,46 @@ func (ap *app) command(name, args string) bool {
 		ap.pickModel(args)
 	case "cost", "usage":
 		fmt.Println(a.Report())
+	case "budget":
+		ap.budgetCommand(args)
+	case "export":
+		ap.exportCommand(args)
+	case "context":
+		ap.contextCommand(args)
+	case "edit", "rewind":
+		if text := ap.rewindFlow(); text != "" {
+			ap.prefill = text
+		}
+	case "style":
+		ap.styleCommand(args)
+	case "config":
+		ap.configCommand(args)
+	case "update":
+		_ = ap.runUpdateCmd(context.Background(), strings.Fields(args))
 	case "scroll":
-		tui.Pager("Responses", ui.RenderMarkdown(a.TranscriptText(), 100))
+		w := max(40, tui.Cols()-2)
+		if ap.ed != nil {
+			line, ev := ap.ed.ScrollPager("Responses", ui.RenderMarkdown(a.TranscriptText(), w), "")
+			switch ev {
+			case tui.Submit:
+				if line != "" {
+					return ap.dispatch(line)
+				}
+			case tui.Wake:
+				ap.prefill = line
+			case tui.CycleMode:
+				ap.cycleMode()
+				ap.prefill = line
+			case tui.ToggleVerbose:
+				a.Verbose = !a.Verbose
+				ap.cfg.Verbose = a.Verbose
+				ap.saveConfig()
+				fmt.Printf("verbose: %v\n", a.Verbose)
+				ap.prefill = line
+			}
+		} else {
+			tui.Pager("Responses", ui.RenderMarkdown(a.TranscriptText(), w))
+		}
 	case "diff":
 		ap.showDiff()
 	case "pin":
@@ -304,6 +360,62 @@ func (ap *app) pickSession(args string) {
 	fmt.Printf("%s resumed: %s (%d messages)\n", ui.Green("✓"), chosen.Title, ap.agent.Messages())
 	if hist := ap.agent.RenderHistory(12); hist != "" {
 		fmt.Println(hist)
+	}
+}
+
+func (ap *app) forkSession(titleArg string) {
+	oldID, newID, err := ap.agent.Fork(titleArg)
+	if err != nil {
+		fmt.Println(ui.Yellow(err.Error()))
+		return
+	}
+	from := "(unsaved)"
+	if oldID != "" {
+		from = "#" + oldID
+	}
+	fmt.Printf("%s forked %s → #%s (%s, %d messages)\n",
+		ui.Green("✓"), from, newID, ap.agent.SessionTitle, ap.agent.Messages())
+}
+
+func (ap *app) searchSessionsCommand(query string) {
+	query = strings.TrimSpace(query)
+	if query == "" {
+		fmt.Println("usage: /search <query>  (searches titles & full transcripts)")
+		return
+	}
+	hits := agent.SearchSessions(ap.allSessions(), query)
+	if len(hits) == 0 {
+		fmt.Printf("no saved sessions matching %q\n", query)
+		return
+	}
+	labels := make([]string, len(hits))
+	for i, h := range hits {
+		t := strings.Join(strings.Fields(or(h.Session.Title, "(untitled)")), " ")
+		if len(t) > 32 {
+			t = t[:31] + "…"
+		}
+		labels[i] = fmt.Sprintf("%-32s  (%d hits)  %s  #%s", t, h.MatchCount, h.MatchPreview, h.Session.ID)
+	}
+	if ap.agent != nil && ap.agent.Tools != nil && ap.agent.Tools.Interactive {
+		pick, err := tools.Pick("search sessions: "+query, labels, false)
+		if err != nil {
+			return
+		}
+		for i, l := range labels {
+			if l == pick {
+				chosen := hits[i].Session
+				ap.agent.Resume(chosen)
+				fmt.Printf("%s resumed: %s (%d messages)\n", ui.Green("✓"), chosen.Title, ap.agent.Messages())
+				if hist := ap.agent.RenderHistory(12); hist != "" {
+					fmt.Println(hist)
+				}
+				return
+			}
+		}
+		return
+	}
+	for _, l := range labels {
+		fmt.Println("  " + l)
 	}
 }
 
@@ -622,7 +734,7 @@ func expandCommand(tmpl, args string) string {
 
 func (ap *app) setApprove(args string) {
 	if args == "" {
-		pick, err := tools.Pick("approval mode", []string{"manual", "edit"}, false)
+		pick, err := tools.Pick("approval mode", []string{"manual", "edit", "auto"}, false)
 		if err != nil {
 			fmt.Printf("approval mode: %s\n", ap.agent.Tools.Approve)
 			return
@@ -631,7 +743,7 @@ func (ap *app) setApprove(args string) {
 	}
 	m, ok := tools.ParseApprovalMode(args)
 	if !ok {
-		fmt.Println(ui.Yellow(fmt.Sprintf("%q is reserved for a future release; keeping %s", args, ap.agent.Tools.Approve)))
+		fmt.Println(ui.Yellow(fmt.Sprintf("unknown approval mode %q (use manual, edit, or auto); keeping %s", args, ap.agent.Tools.Approve)))
 		return
 	}
 	prev := string(ap.agent.Tools.Approve)
@@ -646,7 +758,7 @@ func (ap *app) setApprove(args string) {
 
 func (ap *app) setSandbox(args string) {
 	if args == "" {
-		pick, err := tools.Pick("sandbox", []string{"workspace", "read-only", "off", "provider: local", "provider: docker", "provider: daytona", "provider: modal", "provider: e2b", "provider: nebius"}, false)
+		pick, err := tools.Pick("sandbox", []string{"workspace", "read-only", "off", "provider: local", "provider: docker", "provider: daytona", "provider: modal", "provider: e2b", "provider: nebius", "provider: brickie"}, false)
 		if err != nil {
 			fmt.Println("sandbox: " + ap.agent.Tools.Sandbox.String())
 			return
@@ -836,9 +948,12 @@ func (ap *app) cronCommand(args string) {
 	c := &tasks.Cron{Path: filepath.Join(ap.base, "cron.json")}
 	fields := strings.Fields(args)
 	if len(fields) == 0 || fields[0] == "list" {
+		if ap.queue != nil {
+			fmt.Println(ui.Dim("cron backend: " + ap.queue.Backend()))
+		}
 		jobs := c.Load()
 		if len(jobs) == 0 {
-			fmt.Println("no cron jobs (use: /cron add <schedule> <prompt>)")
+			fmt.Println("no local cron jobs (use: /cron add [--hatchet] <schedule> <prompt>)")
 			return
 		}
 		for _, j := range jobs {
@@ -848,20 +963,35 @@ func (ap *app) cronCommand(args string) {
 	}
 	switch fields[0] {
 	case "add":
-		if len(fields) < 3 {
-			fmt.Println(`usage: /cron add "every 30m" <prompt> (or 5-field cron / @daily)`)
+		raw := strings.TrimSpace(strings.TrimPrefix(args, "add"))
+		forceHatchet := false
+		if strings.HasPrefix(raw, "--hatchet ") {
+			forceHatchet = true
+			raw = strings.TrimSpace(strings.TrimPrefix(raw, "--hatchet "))
+		}
+		f := strings.Fields(raw)
+		if len(f) < 2 {
+			fmt.Println(`usage: /cron add [--hatchet] "every 30m" <prompt> (or 5-field cron / @daily)`)
 			return
 		}
-		sched := fields[1]
-		rest := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(strings.TrimPrefix(args, "add")), sched))
-		if strings.HasPrefix(sched, `"`) {
-			if end := strings.Index(args, `"`); end >= 0 {
-				after := args[end+1:]
-				if end2 := strings.Index(after, `"`); end2 >= 0 {
-					sched = after[:end2]
-					rest = strings.TrimSpace(after[end2+1:])
-				}
+		sched := f[0]
+		rest := strings.TrimSpace(strings.TrimPrefix(raw, sched))
+		if strings.HasPrefix(raw, `"`) {
+			if end := strings.Index(raw[1:], `"`); end >= 0 {
+				sched = raw[1 : 1+end]
+				rest = strings.TrimSpace(raw[2+end:])
 			}
+		}
+		if ap.queue != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			summary, err := ap.queue.ScheduleCron(ctx, c, "", sched, rest, ap.cwd, forceHatchet)
+			if err != nil {
+				fmt.Println(ui.Red("cron add: ") + err.Error())
+				return
+			}
+			fmt.Printf("%s scheduled %s\n", ui.Green("✓"), summary)
+			return
 		}
 		j, err := c.Add(sched, rest, ap.cwd)
 		if err != nil {
@@ -1072,6 +1202,7 @@ func (ap *app) switchWorkspace(dir string) {
 	ap.branchChecked = false
 	if ap.agent != nil && ap.agent.Tools != nil {
 		ap.agent.Tools.Cwd = dir
+		ap.agent.Tools.TaskBoard = tasks.NewBoard(filepath.Join(dir, ".aurum", "tasks.json"))
 	}
 	if ap.hooks != nil {
 		ap.hooks = hooks.New(ap.cfg.Hooks, dir)
@@ -1124,9 +1255,30 @@ func (ap *app) hooksCommand(args string) {
 		printHookList("post_edit", hc.PostEdit)
 		printHookList("post_tool", hc.PostTool)
 		printHookList("pre_exit", hc.PreExit)
+		if ap.hooks != nil {
+			fmt.Println(ui.Amber("agent hooks (post-turn on changed paths)"))
+			ah := ap.hooks.AgentHooks()
+			if len(ah) == 0 {
+				fmt.Println("  (none)")
+			} else {
+				for _, h := range ah {
+					state := ui.Green("[on] ")
+					if !h.Enabled {
+						state = ui.Dim("[off]")
+					}
+					p := "*"
+					if len(h.Paths) > 0 {
+						p = strings.Join(h.Paths, ",")
+					}
+					fmt.Printf("  %s %-16s paths=%-20s %s\n", state, h.Name, p, ui.Dim(truncStr(h.Prompt, 60)))
+				}
+			}
+		}
 		return
 	}
 	switch fields[0] {
+	case "agent":
+		ap.agentHooksCommand(strings.TrimSpace(strings.TrimPrefix(args, "agent")))
 	case "protect":
 		if len(fields) < 2 {
 			fmt.Println("usage: /hooks protect <glob>")
@@ -1208,7 +1360,176 @@ func (ap *app) hooksCommand(args string) {
 		ap.syncHooks()
 		fmt.Println("removed hook")
 	default:
-		fmt.Println("usage: /hooks [list | protect <glob> | unprotect <glob> | add <event> <match> <cmd> | rm <event> <n>]")
+		fmt.Println("usage: /hooks [list | protect <glob> | unprotect <glob> | add <event> <match> <cmd> | rm <event> <n> | agent ...]")
+	}
+}
+
+func (ap *app) agentHooksCommand(args string) {
+	if ap.hooks == nil {
+		fmt.Println("hooks runner is not initialized")
+		return
+	}
+	fields := strings.Fields(args)
+	sub := "list"
+	if len(fields) > 0 {
+		sub = fields[0]
+	}
+	switch sub {
+	case "list":
+		hs := ap.hooks.AgentHooks()
+		if len(hs) == 0 {
+			fmt.Println("no agent hooks (add one: /hooks agent add <name> --paths app/,*.py <prompt>)")
+			return
+		}
+		for _, h := range hs {
+			state := ui.Green("[on] ")
+			if !h.Enabled {
+				state = ui.Dim("[off]")
+			}
+			p := "*"
+			if len(h.Paths) > 0 {
+				p = strings.Join(h.Paths, ",")
+			}
+			fmt.Printf("  %s %-16s paths=%-22s %s\n", state, h.Name, p, h.Prompt)
+		}
+	case "add":
+		rest := strings.TrimSpace(strings.TrimPrefix(args, "add"))
+		f := strings.Fields(rest)
+		if len(f) < 2 {
+			fmt.Println("usage: /hooks agent add <name> [--paths app/,*.py] <prompt>")
+			return
+		}
+		name := f[0]
+		afterName := strings.TrimSpace(strings.TrimPrefix(rest, name))
+		var paths []string
+		prompt := afterName
+		if strings.HasPrefix(afterName, "--paths ") {
+			pRest := strings.TrimSpace(strings.TrimPrefix(afterName, "--paths "))
+			pTok, pPrompt, ok := strings.Cut(pRest, " ")
+			if !ok || strings.TrimSpace(pPrompt) == "" {
+				fmt.Println("usage: /hooks agent add <name> --paths app/,*.py <prompt>")
+				return
+			}
+			paths = strings.Split(pTok, ",")
+			prompt = strings.TrimSpace(pPrompt)
+		}
+		h, err := ap.hooks.AddAgentHook(name, paths, prompt)
+		if err != nil {
+			fmt.Println(ui.Red("agent hook add: ") + err.Error())
+			return
+		}
+		fmt.Printf("%s added agent hook %q (paths: %s)\n", ui.Green("✓"), h.Name, or(strings.Join(h.Paths, ","), "*"))
+	case "enable":
+		if len(fields) < 2 {
+			fmt.Println("usage: /hooks agent enable <name>")
+			return
+		}
+		if err := ap.hooks.SetAgentHookEnabled(fields[1], true); err != nil {
+			fmt.Println(ui.Red("agent hook: ") + err.Error())
+			return
+		}
+		fmt.Printf("%s enabled agent hook %q\n", ui.Green("✓"), fields[1])
+	case "disable":
+		if len(fields) < 2 {
+			fmt.Println("usage: /hooks agent disable <name>")
+			return
+		}
+		if err := ap.hooks.SetAgentHookEnabled(fields[1], false); err != nil {
+			fmt.Println(ui.Red("agent hook: ") + err.Error())
+			return
+		}
+		fmt.Printf("disabled agent hook %q\n", fields[1])
+	case "rm", "remove":
+		if len(fields) < 2 {
+			fmt.Println("usage: /hooks agent rm <name>")
+			return
+		}
+		if err := ap.hooks.RemoveAgentHook(fields[1]); err != nil {
+			fmt.Println(ui.Red("agent hook: ") + err.Error())
+			return
+		}
+		fmt.Printf("removed agent hook %q\n", fields[1])
+	default:
+		fmt.Println("usage: /hooks agent [list | add <name> [--paths p1,p2] <prompt> | enable <name> | disable <name> | rm <name>]")
+	}
+}
+
+func (ap *app) tasksCommand(args string) {
+	if ap.agent == nil || ap.agent.Tools == nil {
+		return
+	}
+	tb := ap.agent.Tools.TaskBoard
+	fields := strings.Fields(args)
+	sub := "list"
+	if len(fields) > 0 {
+		sub = fields[0]
+	}
+	switch sub {
+	case "list", "pending", "in_progress", "blocked", "all":
+		filter := ""
+		if sub != "list" && sub != "all" {
+			filter = sub
+		} else if len(fields) > 1 {
+			filter = fields[1]
+		}
+		if tb != nil {
+			fmt.Println(ui.Amber("project tasks"))
+			fmt.Println("  " + strings.ReplaceAll(tb.Render(filter), "\n", "\n  "))
+		}
+		if ap.agent.Tools.Tasks != nil {
+			if bg := ap.agent.Tools.Tasks.List(); len(bg) > 0 {
+				fmt.Println(ui.Amber("\nbackground shell tasks"))
+				for _, t := range bg {
+					fmt.Printf("  %-8s %-10s %s\n", t.ID, t.Status, t.Title)
+				}
+			}
+		}
+	case "add", "create":
+		if tb == nil {
+			fmt.Println("task board unavailable")
+			return
+		}
+		title := strings.TrimSpace(strings.TrimPrefix(args, sub))
+		if title == "" {
+			fmt.Println("usage: /tasks add <title>")
+			return
+		}
+		t, err := tb.Create(title, "", "medium", "", nil)
+		if err != nil {
+			fmt.Println(ui.Red("tasks add: ") + err.Error())
+			return
+		}
+		fmt.Printf("%s created task %s: %s\n", ui.Green("✓"), t.ID, t.Title)
+	case "start", "done", "block":
+		if tb == nil || len(fields) < 2 {
+			fmt.Printf("usage: /tasks %s <id>\n", sub)
+			return
+		}
+		st := map[string]string{"start": tasks.TaskInProgress, "done": tasks.TaskDone, "block": tasks.TaskBlocked}[sub]
+		t, err := tb.Update(fields[1], &st, nil, nil, nil, nil, nil)
+		if err != nil {
+			fmt.Println(ui.Red("tasks: ") + err.Error())
+			return
+		}
+		fmt.Printf("%s %s -> %s (%s)\n", ui.Green("✓"), t.ID, t.Status, t.Title)
+	case "rm", "delete":
+		if tb == nil || len(fields) < 2 {
+			fmt.Println("usage: /tasks rm <id>")
+			return
+		}
+		if err := tb.Delete(fields[1]); err != nil {
+			fmt.Println(ui.Red("tasks: ") + err.Error())
+			return
+		}
+		fmt.Println("deleted " + fields[1])
+	case "clear":
+		if tb == nil {
+			return
+		}
+		n := tb.ClearDone()
+		fmt.Printf("cleared %d completed/cancelled task(s)\n", n)
+	default:
+		fmt.Println("usage: /tasks [list [status] | add <title> | start|done|block|rm <id> | clear]")
 	}
 }
 
@@ -1374,4 +1695,378 @@ func (ap *app) evalCommand(args string) {
 		st := ap.agent.Stats
 		fmt.Printf("  masked=%d chars · offloaded_saved=%d chars\n", st.MaskedChars, st.OffloadSaved)
 	}
+}
+
+func (ap *app) btwCommand(args string) {
+	w := ap.outWriter()
+	q := strings.TrimSpace(args)
+	if q == "" {
+		fmt.Fprintln(w, "usage: /btw <quick question>")
+		return
+	}
+	if ap.queue == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		out, err := ap.agent.AskBTW(ctx, q)
+		if err != nil {
+			fmt.Fprintln(w, ui.Red("[btw error] ")+err.Error())
+			return
+		}
+		fmt.Fprintf(w, "\n%s %s\n", ui.Gold("[btw]"), ui.RenderMarkdown(out, 100))
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	res := <-ap.queue.RunBTW(ctx, q)
+	cancel()
+	if res.Error != "" {
+		fmt.Fprintln(w, ui.Red("[btw error] ")+res.Error)
+		return
+	}
+	fmt.Fprintf(w, "\n%s %s\n", ui.Gold("[btw]"), ui.RenderMarkdown(res.Result, 100))
+}
+
+func (ap *app) queueCommand(args string) {
+	if ap.queue == nil {
+		fmt.Println("queue is not initialized")
+		return
+	}
+	fields := strings.Fields(args)
+	sub := "status"
+	if len(fields) > 0 {
+		sub = fields[0]
+	}
+	switch sub {
+	case "status", "list":
+		fmt.Println(ap.queue.StatusLine())
+		jobs := ap.queue.Jobs(15)
+		if len(jobs) == 0 {
+			fmt.Println("  (no queued/recent jobs)")
+			return
+		}
+		for _, j := range jobs {
+			label := j.Prompt
+			if label == "" {
+				label = j.Workflow
+			}
+			remote := ""
+			if j.RemoteRunID != "" {
+				remote = " #" + j.RemoteRunID
+			}
+			fmt.Printf("  %-10s %-8s %-8s %-10s %s%s\n", j.ID, j.Kind, j.Backend, j.Status, ui.Dim(truncStr(label, 52)), remote)
+		}
+	case "add", "push":
+		prompt := strings.TrimSpace(strings.TrimPrefix(args, sub))
+		if prompt == "" {
+			fmt.Println("usage: /queue add <prompt>")
+			return
+		}
+		j := ap.queue.EnqueuePrompt(prompt)
+		fmt.Printf("%s queued %s (%d waiting)\n", ui.Green("✓"), j.ID, ap.queue.PendingCount())
+	case "clear":
+		n := ap.queue.ClearPending()
+		fmt.Printf("cleared %d pending queued prompt(s)\n", n)
+	case "backend":
+		if len(fields) < 2 {
+			fmt.Println("backend: " + ap.queue.Backend())
+			return
+		}
+		b := strings.ToLower(fields[1])
+		ap.cfg.Queue.Backend = b
+		ap.saveConfig()
+		if err := ap.queue.SetBackend(b); err != nil {
+			fmt.Println(ui.Yellow(err.Error()))
+			return
+		}
+		fmt.Println(ui.Green("✓") + " queue backend: " + b)
+	case "hatchet":
+		if len(fields) >= 3 && fields[1] == "url" {
+			ap.cfg.Queue.HatchetAPIURL = fields[2]
+			ap.saveConfig()
+			ap.queue.UpdateConfig(ap.cfg.Queue)
+			fmt.Println("hatchet API URL: " + fields[2])
+			return
+		}
+		if len(fields) >= 3 && fields[1] == "tls" {
+			ap.cfg.Queue.HatchetTLSStrategy = fields[2]
+			ap.saveConfig()
+			ap.queue.UpdateConfig(ap.cfg.Queue)
+			fmt.Println("hatchet TLS strategy: " + fields[2])
+			return
+		}
+		if len(fields) >= 3 && fields[1] == "workflow" {
+			ap.cfg.Queue.HatchetWorkflow = fields[2]
+			ap.saveConfig()
+			ap.queue.UpdateConfig(ap.cfg.Queue)
+			fmt.Println("hatchet workflow: " + fields[2])
+			return
+		}
+		hc := ap.queue.HatchetClient()
+		if hc == nil {
+			fmt.Println("hatchet unconfigured (set HATCHET_CLIENT_TOKEN or /queue hatchet url http://localhost:8888)")
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		state := "reachable"
+		if err := hc.Ready(ctx); err != nil {
+			state = err.Error()
+		}
+		fmt.Printf("hatchet mode=%s api=%s tenant=%s (%s)\n", hc.Mode(), hc.APIURL, hc.TenantID, state)
+	case "trigger":
+		if len(fields) < 2 {
+			fmt.Println("usage: /queue trigger <workflow> [prompt-or-text]")
+			return
+		}
+		wf := fields[1]
+		payloadText := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(strings.TrimPrefix(args, "trigger")), wf))
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		j, err := ap.queue.DelegateHatchet(ctx, wf, map[string]any{"prompt": payloadText, "cwd": ap.cwd}, nil)
+		if err != nil {
+			fmt.Println(ui.Red("hatchet trigger: ") + err.Error())
+			return
+		}
+		fmt.Printf("%s triggered %s -> run %s\n", ui.Green("✓"), wf, j.RemoteRunID)
+	default:
+		fmt.Println("usage: /queue [status | list | add <prompt> | clear | backend <local|hatchet> | hatchet [url|tls|workflow <val>] | trigger <wf> [input]]")
+	}
+}
+
+func truncStr(s string, n int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + "…"
+}
+
+func (ap *app) skillsCommand(args string) {
+	fields := strings.Fields(args)
+	if len(fields) == 0 || fields[0] == "list" {
+		fmt.Println(ui.Dim("global skill home: " + ap.globalSkillHome()))
+		if len(ap.router.Skills) == 0 {
+			fmt.Println("no skills loaded (add with /skills add <name> [--global] or /add skill)")
+			return
+		}
+		for _, s := range ap.router.Skills {
+			fmt.Printf("  %-20s %s (%s)\n", s.Name, s.Description, s.Path)
+		}
+		return
+	}
+	switch fields[0] {
+	case "add":
+		if code := ap.addSkillCmd(fields[1:]); code == 0 && ap.router != nil {
+			ap.router.Skills = skills.Load(ap.skillDirs(ap.cwd)...)
+		}
+	case "reload":
+		if ap.router != nil {
+			ap.router.Skills = skills.Load(ap.skillDirs(ap.cwd)...)
+			fmt.Printf("%s reloaded %d skill(s)\n", ui.Green("✓"), len(ap.router.Skills))
+		}
+	default:
+		fmt.Println("usage: /skills [list | add <name> [--global] [--from path] | reload]")
+	}
+}
+
+func (ap *app) harnessCommand(args string) {
+	fields := strings.Fields(args)
+	if len(fields) == 0 || fields[0] == "show" || fields[0] == "status" {
+		a, h, p, sc := ap.agent, ap.cfg.Harness, ap.cfg.Prompts, ap.cfg.Safety
+		backend := "local"
+		if ap.safety != nil {
+			backend = ap.safety.Backend()
+		}
+		fmt.Println(ui.Amber("harness & prompt settings"))
+		fmt.Printf("  max_steps=%d  verify_edits=%v  spawn_approval=%v  (all pack tools + load_skill enabled)\n",
+			orInt(h.MaxSteps, 40), a.VerifyEdits, a.RequireSpawnApproval)
+		fmt.Printf("  mask_keep=%d  mask_budget=%d  refine_threshold=%d  ask_below=%.2f\n",
+			orInt(h.MaskKeep, 6), orInt(h.MaskBudget, 80000), orInt(h.RefineThreshold, 8000), a.AskBelow)
+		fmt.Printf("  system_prompt=%s  append_instructions=%s\n",
+			or(truncStr(p.SystemPrompt, 48), "(default mode prompt)"), or(truncStr(p.AppendInstructions, 48), "(none)"))
+		fmt.Printf("  disabled_tools=%s  disabled_components=%s\n",
+			or(strings.Join(h.DisabledTools, ","), "(none)"), or(strings.Join(h.DisabledComponents, ","), "(none)"))
+		fmt.Printf("  safety_classifier=%s (configured=%s, threshold=%.2f, block_at=%.2f)\n",
+			backend, or(sc.Classifier, "auto"), orFloat(sc.Threshold, 0.50), orFloat(sc.BlockAt, 0.85))
+		return
+	}
+	sub := fields[0]
+	rest := strings.TrimSpace(strings.TrimPrefix(args, sub))
+	switch sub {
+	case "system":
+		if rest == "clear" || rest == "reset" {
+			ap.cfg.Prompts.SystemPrompt = ""
+		} else {
+			ap.cfg.Prompts.SystemPrompt = rest
+		}
+		ap.saveAndApplyHarness("system_prompt updated")
+	case "append":
+		if rest == "clear" || rest == "reset" {
+			ap.cfg.Prompts.AppendInstructions = ""
+		} else {
+			ap.cfg.Prompts.AppendInstructions = rest
+		}
+		ap.saveAndApplyHarness("append_instructions updated")
+	case "mode":
+		if len(fields) < 3 {
+			fmt.Println("usage: /harness mode <normal|code|research> <prompt|clear>")
+			return
+		}
+		val := strings.TrimSpace(strings.TrimPrefix(rest, fields[1]))
+		if val == "clear" || val == "reset" {
+			val = ""
+		}
+		switch router.NormalizeMode(fields[1]) {
+		case "normal":
+			ap.cfg.Prompts.ChatPrompt = val
+		case "code":
+			ap.cfg.Prompts.CodePrompt = val
+		case "research":
+			ap.cfg.Prompts.ResearchPrompt = val
+		default:
+			fmt.Println(ui.Yellow("unknown mode " + fields[1]))
+			return
+		}
+		ap.saveAndApplyHarness(router.NormalizeMode(fields[1]) + " prompt updated")
+	case "disable-tool":
+		if len(fields) < 2 {
+			fmt.Println("usage: /harness disable-tool <tool_name>")
+			return
+		}
+		if !slices.Contains(ap.cfg.Harness.DisabledTools, fields[1]) {
+			ap.cfg.Harness.DisabledTools = append(ap.cfg.Harness.DisabledTools, fields[1])
+		}
+		ap.saveAndApplyHarness("disabled tool " + fields[1])
+	case "enable-tool":
+		if len(fields) < 2 {
+			fmt.Println("usage: /harness enable-tool <tool_name>")
+			return
+		}
+		ap.cfg.Harness.DisabledTools = slices.DeleteFunc(ap.cfg.Harness.DisabledTools, func(s string) bool { return s == fields[1] })
+		ap.saveAndApplyHarness("enabled tool " + fields[1])
+	case "disable":
+		if len(fields) < 2 {
+			fmt.Println("usage: /harness disable <memory|episodes|taste|project_instructions|skills>")
+			return
+		}
+		if !slices.Contains(ap.cfg.Harness.DisabledComponents, fields[1]) {
+			ap.cfg.Harness.DisabledComponents = append(ap.cfg.Harness.DisabledComponents, fields[1])
+		}
+		ap.saveAndApplyHarness("disabled component " + fields[1])
+	case "enable":
+		if len(fields) < 2 {
+			fmt.Println("usage: /harness enable <memory|episodes|taste|project_instructions|skills>")
+			return
+		}
+		ap.cfg.Harness.DisabledComponents = slices.DeleteFunc(ap.cfg.Harness.DisabledComponents, func(s string) bool { return s == fields[1] })
+		ap.saveAndApplyHarness("enabled component " + fields[1])
+	case "set":
+		if len(fields) < 3 {
+			fmt.Println("usage: /harness set <max_steps|verify_edits|spawn_approval|mask_keep|mask_budget|refine_threshold|ask_below> <val>")
+			return
+		}
+		k, v := fields[1], fields[2]
+		switch k {
+		case "max_steps":
+			n, _ := strconv.Atoi(v)
+			ap.cfg.Harness.MaxSteps = n
+		case "verify_edits":
+			b := v == "true" || v == "on" || v == "1"
+			ap.cfg.Harness.VerifyEdits = &b
+		case "spawn_approval":
+			b := v == "true" || v == "on" || v == "1"
+			ap.cfg.Harness.RequireSpawnApproval = &b
+		case "mask_keep":
+			n, _ := strconv.Atoi(v)
+			ap.cfg.Harness.MaskKeep = n
+		case "mask_budget":
+			n, _ := strconv.Atoi(v)
+			ap.cfg.Harness.MaskBudget = n
+		case "refine_threshold":
+			n, _ := strconv.Atoi(v)
+			ap.cfg.Harness.RefineThreshold = n
+		case "ask_below":
+			f, _ := strconv.ParseFloat(v, 64)
+			ap.cfg.Harness.AskBelow = f
+		default:
+			fmt.Println(ui.Yellow("unknown harness setting " + k))
+			return
+		}
+		ap.saveAndApplyHarness(k + " = " + v)
+	case "safety":
+		ap.safetySubcommand(fields[1:])
+	default:
+		fmt.Println("usage: /harness [show | system <text> | append <text> | mode <m> <text> | set <k> <v> | disable-tool <t> | enable-tool <t> | disable <comp> | enable <comp> | safety ...]")
+	}
+}
+
+func (ap *app) safetySubcommand(args []string) {
+	if len(args) == 0 {
+		backend := "local"
+		if ap.safety != nil {
+			backend = ap.safety.Backend()
+		}
+		fmt.Printf("safety backend=%s configured=%s threshold=%.2f block_at=%.2f onnx_model=%s clef_url=%s jev_url=%s\n",
+			backend, or(ap.cfg.Safety.Classifier, "auto"), orFloat(ap.cfg.Safety.Threshold, 0.5), orFloat(ap.cfg.Safety.BlockAt, 0.85),
+			or(ap.cfg.Safety.ONNXModel, "-"), or(ap.cfg.Safety.ClefURL, "-"), or(ap.cfg.Safety.JevURL, "-"))
+		return
+	}
+	switch args[0] {
+	case "auto", "local", "jev", "clef", "onnx":
+		ap.cfg.Safety.Classifier = args[0]
+	case "threshold":
+		if len(args) > 1 {
+			ap.cfg.Safety.Threshold, _ = strconv.ParseFloat(args[1], 64)
+		}
+	case "block":
+		if len(args) > 1 {
+			ap.cfg.Safety.BlockAt, _ = strconv.ParseFloat(args[1], 64)
+		}
+	case "onnx-model":
+		if len(args) > 1 {
+			ap.cfg.Safety.ONNXModel = args[1]
+			ap.cfg.Safety.Classifier = "onnx"
+		}
+	case "onnx-cmd":
+		if len(args) > 1 {
+			ap.cfg.Safety.ONNXCmd = strings.Join(args[1:], " ")
+			ap.cfg.Safety.Classifier = "onnx"
+		}
+	case "clef-url":
+		if len(args) > 1 {
+			ap.cfg.Safety.ClefURL = args[1]
+			ap.cfg.Safety.Classifier = "clef"
+		}
+	case "clef-model":
+		if len(args) > 1 {
+			ap.cfg.Safety.ClefModel = args[1]
+		}
+	default:
+		fmt.Println("usage: /safety [auto|local|jev|clef|onnx | threshold <0..1> | block <0..1> | onnx-model <path> | onnx-cmd <cmd> | clef-url <url> | clef-model <id>]")
+		return
+	}
+	if ap.safety != nil {
+		ap.safety.Update(ap.cfg.Safety)
+	}
+	ap.saveConfig()
+	fmt.Println(ui.Green("✓") + " safety settings updated")
+}
+
+func (ap *app) saveAndApplyHarness(msg string) {
+	ap.saveConfig()
+	ap.applyHarnessConfig()
+	fmt.Println(ui.Green("✓") + " " + msg)
+}
+
+func orInt(v, def int) int {
+	if v > 0 {
+		return v
+	}
+	return def
+}
+
+func orFloat(v, def float64) float64 {
+	if v > 0 {
+		return v
+	}
+	return def
 }

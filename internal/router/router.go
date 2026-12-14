@@ -15,11 +15,25 @@ import (
 )
 
 var (
-	Modes = []string{"chat", "code", "research"}
+	Modes = []string{"normal", "code", "research"}
 	Packs = []string{"search", "fs", "shell", "git", "web", "interact"}
 	// CorePacks are always loaded for a mode; the classifier adds extras on top.
-	CorePacks = map[string][]string{"chat": nil, "code": {"search", "fs"}, "research": {"web"}}
+	CorePacks = map[string][]string{"normal": nil, "code": {"search", "fs"}, "research": {"web"}}
 )
+
+// NormalizeMode maps user-facing mode names and legacy aliases onto canonical Modes.
+func NormalizeMode(m string) string {
+	switch strings.ToLower(strings.TrimSpace(m)) {
+	case "chat", "normal", "none", "default":
+		return "normal"
+	case "code", "coding":
+		return "code"
+	case "research":
+		return "research"
+	default:
+		return strings.ToLower(strings.TrimSpace(m))
+	}
+}
 
 //go:embed seed.txt
 var seedData string
@@ -91,7 +105,7 @@ func New(extra []Example) *Router {
 	var labeled []Example
 	var LX []map[int]float64
 	for _, e := range all {
-		c := slices.Index(Modes, e.Mode)
+		c := slices.Index(Modes, NormalizeMode(e.Mode))
 		if c < 0 {
 			continue
 		}
@@ -155,6 +169,7 @@ func (r *Router) routeLocal(text string) Decision {
 
 // PacksFor combines the mode's core packs with classifier-predicted extras.
 func (r *Router) PacksFor(mode string, probs map[string]float64) []string {
+	mode = NormalizeMode(mode)
 	out := []string{}
 	for _, p := range Packs {
 		if slices.Contains(CorePacks[mode], p) || probs[p] >= r.PackThreshold {

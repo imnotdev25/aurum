@@ -232,9 +232,15 @@ func (s *Server) SetSessionMode(_ context.Context, req sdk.SetSessionModeRequest
 	case "auto":
 		ss.agent.ReadOnly = false
 		ss.agent.Pinned = ""
-	case "chat", "code", "research":
+	case "normal", "chat":
 		ss.agent.ReadOnly = false
-		ss.agent.Pinned = string(req.ModeId)
+		ss.agent.Pinned = "normal"
+	case "code", "coding":
+		ss.agent.ReadOnly = false
+		ss.agent.Pinned = "code"
+	case "research":
+		ss.agent.ReadOnly = false
+		ss.agent.Pinned = "research"
 	default:
 		return sdk.SetSessionModeResponse{}, fmt.Errorf("unknown mode %q", req.ModeId)
 	}
@@ -463,7 +469,7 @@ func modeState(ag *agent.Agent) *sdk.SessionModeState {
 			{Id: "auto", Name: "Auto (intent router)"},
 			{Id: "code", Name: "Code"},
 			{Id: "research", Name: "Research"},
-			{Id: "chat", Name: "Chat"},
+			{Id: "normal", Name: "Normal (no special mode)"},
 			{Id: "plan", Name: "Plan (read-only)"},
 		},
 	}

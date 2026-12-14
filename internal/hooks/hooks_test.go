@@ -86,3 +86,33 @@ func TestPostEditHookRunsOnMatchingFile(t *testing.T) {
 		t.Fatalf("expected no hook run for README.md, got %+v", res2.Notes)
 	}
 }
+
+func TestAgentHooksMatchEnableDisable(t *testing.T) {
+	dir := t.TempDir()
+	r := New(config.HooksConfig{}, dir)
+
+	if _, err := r.AddAgentHook("fastapi-tests", []string{"app/", ".py"}, "Update FastAPI pytest cases for changed endpoints."); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.AddAgentHook("docs-sync", []string{"docs/**"}, "Sync table of contents."); err != nil {
+		t.Fatal(err)
+	}
+
+	m := r.MatchAgentHooks([]string{filepath.Join(dir, "app/routes/users.py"), "README.md"})
+	if len(m) != 1 || m[0].Hook.Name != "fastapi-tests" || len(m[0].MatchedFiles) != 1 || m[0].MatchedFiles[0] != "app/routes/users.py" {
+		t.Fatalf("unexpected matched hooks: %+v", m)
+	}
+
+	if err := r.SetAgentHookEnabled("fastapi-tests", false); err != nil {
+		t.Fatal(err)
+	}
+	if m2 := r.MatchAgentHooks([]string{"app/main.py"}); len(m2) != 0 {
+		t.Fatalf("disabled hook should not match, got %+v", m2)
+	}
+	if err := r.SetAgentHookEnabled("fastapi-tests", true); err != nil {
+		t.Fatal(err)
+	}
+	if m3 := r.MatchAgentHooks([]string{"app/main.py"}); len(m3) != 1 {
+		t.Fatalf("re-enabled hook should match, got %+v", m3)
+	}
+}

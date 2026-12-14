@@ -38,14 +38,17 @@ const (
 )
 
 type Editor struct {
-	Prompt      func(shell bool) string // plain text, e.g. "› "
-	Status      func() string
-	Complete    func(before string) ([]Item, int) // items and the rune index the token starts at
-	Placeholder string
-	HistoryPath string
-	Fallback    func() (string, bool) // used when stdin/stdout is not a terminal
-	Wake        chan struct{}
-	Title       string // shown above the box for the next ReadLine only
+	Prompt         func(shell bool) string // plain text, e.g. "› "
+	Status         func() string
+	Complete       func(before string) ([]Item, int) // items and the rune index the token starts at
+	Placeholder    string
+	HistoryPath    string
+	Cwd            string
+	PasteDir       string
+	PasteThreshold int
+	Fallback       func() (string, bool) // used when stdin/stdout is not a terminal
+	Wake           chan struct{}
+	Title          string // shown above the box for the next ReadLine only
 
 	history []string
 	loaded  bool
@@ -56,23 +59,29 @@ type mousePos struct {
 }
 
 type state struct {
-	buf          []rune
-	cur          int
-	shell        bool
-	items        []Item
-	start        int
-	sel          int
-	menuOff      bool
-	hist         int
-	draft        string
-	drawnAbove   int
-	lastEsc      time.Time
-	lastCR       int
-	lastPW       int
-	lastTextW    int
-	histSearch   bool
-	pendingClick *mousePos
-	queryCursor  func() // defaults to writing "\x1b[6n" to stdout
+	buf                []rune
+	cur                int
+	shell              bool
+	selActive          bool
+	selAnchor          int
+	dragging           bool
+	mouseOff           bool
+	firstTextRowScreen int
+	toast              string
+	items              []Item
+	start              int
+	sel                int
+	menuOff            bool
+	hist               int
+	draft              string
+	drawnAbove         int
+	lastEsc            time.Time
+	lastCR             int
+	lastPW             int
+	lastTextW          int
+	histSearch         bool
+	pendingClick       *mousePos
+	queryCursor        func() // defaults to writing "\x1b[6n" to stdout
 }
 
 func (s *state) text() string {
@@ -103,13 +112,13 @@ func (e *Editor) ReadLine(prefill string) (string, Event) {
 		e.add(line)
 		return line, Submit
 	}
-	fmt.Print("\x1b[?2004h\x1b[?1000h\x1b[?1006h") // bracketed paste + SGR mouse click
+	fmt.Print("\x1b[?2004h\x1b[?1000h\x1b[?1002h\x1b[?1006h") // bracketed paste + SGR mouse click/drag
 	keys, stop, done := make(chan []byte, 64), make(chan struct{}), make(chan struct{})
 	go readLoop(keys, stop, done)
 	defer func() {
 		close(stop)
 		<-done
-		fmt.Print("\x1b[?1006l\x1b[?1000l\x1b[?2004l")
+		fmt.Print("\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[?2004l")
 		restore()
 	}()
 
@@ -148,7 +157,7 @@ func (e *Editor) ReadLine(prefill string) (string, Event) {
 						if strings.TrimSpace(text) != "" {
 							e.add(text)
 						}
-						fmt.Println(ui.Gold(e.prompt(st.shell)) + strings.ReplaceAll(strings.TrimPrefix(text, "!"), "\n", "\n  "))
+						e.printSubmitted(st.shell, text)
 					}
 					return text, ev
 				}
@@ -156,6 +165,15 @@ func (e *Editor) ReadLine(prefill string) (string, Event) {
 			e.render(st, title)
 		}
 	}
+}
+
+func (e *Editor) printSubmitted(shell bool, text string) {
+	body := strings.ReplaceAll(strings.TrimPrefix(text, "!"), "\n", "\n  ")
+	if shell {
+		fmt.Println(ui.UserLabel() + " " + ui.Yellow("!"+body))
+		return
+	}
+	fmt.Println(ui.UserLabel() + " " + body)
 }
 
 func (e *Editor) prompt(shell bool) string {
@@ -203,13 +221,17 @@ func parseKey(b []byte) (key, int) {
 			return key{name: "wordleft"}, 2
 		case 'f':
 			return key{name: "wordright"}, 2
+		case 'c':
+			return key{name: "alt-c"}, 2
+		case 'm':
+			return key{name: "toggle_mouse"}, 2
 		case 0x7f:
 			return key{name: "wordback"}, 2
 		}
 		return key{name: "esc"}, 1
 	}
 	names := map[byte]string{'\r': "enter", '\n': "newline", 0x7f: "backspace", 0x08: "backspace", '\t': "tab",
-		0x01: "home", 0x05: "end", 0x03: "ctrl-c", 0x04: "ctrl-d", 0x0b: "kill", 0x12: "ctrl-r", 0x15: "killline", 0x17: "wordback",
+		0x01: "home", 0x05: "end", 0x03: "ctrl-c", 0x04: "ctrl-d", 0x0b: "kill", 0x12: "ctrl-r", 0x15: "killline", 0x16: "ctrl-v", 0x17: "wordback", 0x19: "ctrl-y",
 		0x0c: "ctrl-l", 0x0f: "ctrl-o", 0x10: "up", 0x0e: "down", 0x02: "left", 0x06: "right"}
 	if n, ok := names[b[0]]; ok {
 		return key{name: n}, 1
@@ -250,6 +272,16 @@ func csi(s string) key {
 		return key{name: "wordright"}
 	case "[1;5D", "[1;3D":
 		return key{name: "wordleft"}
+	case "[1;2D":
+		return key{name: "shift_left"}
+	case "[1;2C":
+		return key{name: "shift_right"}
+	case "[1;2H":
+		return key{name: "shift_home"}
+	case "[1;2F":
+		return key{name: "shift_end"}
+	case "OQ", "[12~":
+		return key{name: "toggle_mouse"}
 	case "[13;2u", "[27;2;13~":
 		return key{name: "newline"}
 	}
@@ -264,11 +296,17 @@ func csi(s string) key {
 			if press && btn == 0 {
 				return key{name: "mouse_click", btn: btn, x: col, y: row}
 			}
+			if press && (btn == 32 || btn == 33) {
+				return key{name: "mouse_drag", btn: btn, x: col, y: row}
+			}
+			if !press && (btn == 0 || btn == 32) {
+				return key{name: "mouse_release", btn: btn, x: col, y: row}
+			}
 			if press && btn == 64 {
-				return key{name: "wheel_up"}
+				return key{name: "wheel_up", x: col, y: row}
 			}
 			if press && btn == 65 {
-				return key{name: "wheel_down"}
+				return key{name: "wheel_down", x: col, y: row}
 			}
 		}
 	}
@@ -283,13 +321,73 @@ func csi(s string) key {
 
 func (e *Editor) menuOpen(st *state) bool { return len(st.items) > 0 && !st.menuOff }
 
+func selectionRange(st *state) (int, int, bool) {
+	if !st.selActive || st.selAnchor == st.cur {
+		return 0, 0, false
+	}
+	a, b := st.selAnchor, st.cur
+	if a > b {
+		a, b = b, a
+	}
+	a = max(0, min(a, len(st.buf)))
+	b = max(0, min(b, len(st.buf)))
+	if a >= b {
+		return 0, 0, false
+	}
+	return a, b, true
+}
+
+func deleteSelection(st *state) bool {
+	a, b, ok := selectionRange(st)
+	if !ok {
+		st.selActive = false
+		return false
+	}
+	st.buf = append(st.buf[:a], st.buf[b:]...)
+	st.cur = a
+	st.selActive = false
+	return true
+}
+
+func selectedInputText(st *state) string {
+	a, b, ok := selectionRange(st)
+	if !ok {
+		return ""
+	}
+	return string(st.buf[a:b])
+}
+
+func (e *Editor) applyPaste(st *state, raw string) string {
+	norm := strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(raw)
+	if norm == "" {
+		return ""
+	}
+	if ShouldExternalizePaste(norm, e.PasteThreshold) {
+		if ref, lines, nbytes, err := SavePaste(e.PasteDir, e.Cwd, norm); err == nil {
+			st.toast = fmt.Sprintf("saved paste -> %s", ref)
+			return fmt.Sprintf("[pasted %s · %d lines · %s]", ref, lines, humanBytes(nbytes))
+		}
+	}
+	return norm
+}
+
 // handle applies a key; done reports the editor should return.
 func (e *Editor) handle(st *state, k key) (string, Event, bool) {
 	changed := false
+	st.toast = ""
 	insert := func(rs []rune) {
+		deleteSelection(st)
 		st.buf = append(st.buf[:st.cur], append(rs, st.buf[st.cur:]...)...)
 		st.cur += len(rs)
+		st.selActive = false
 		changed = true
+	}
+	extendSel := func(move func()) {
+		if !st.selActive {
+			st.selAnchor = st.cur
+		}
+		move()
+		st.selActive = st.cur != st.selAnchor
 	}
 	switch k.name {
 	case "rune":
@@ -300,7 +398,43 @@ func (e *Editor) handle(st *state, k key) (string, Event, bool) {
 			insert([]rune{k.r})
 		}
 	case "paste":
-		insert([]rune(strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(k.paste)))
+		if txt := e.applyPaste(st, k.paste); txt != "" {
+			insert([]rune(txt))
+		}
+	case "ctrl-v":
+		if clipText, err := ReadClipboard(); err == nil && clipText != "" {
+			if txt := e.applyPaste(st, clipText); txt != "" {
+				insert([]rune(txt))
+			}
+		} else if imgBytes, err := ReadClipboardImage(); err == nil && len(imgBytes) > 0 {
+			if ref, nbytes, serr := SaveImagePaste(e.PasteDir, e.Cwd, ".png", imgBytes); serr == nil {
+				st.toast = fmt.Sprintf("attached clipboard image → %s (%s)", ref, humanBytes(nbytes))
+				insert([]rune(fmt.Sprintf("[pasted %s · image/png · %s]", ref, humanBytes(nbytes))))
+			} else {
+				st.toast = "image paste failed"
+			}
+		} else {
+			st.toast = "clipboard empty"
+		}
+	case "alt-c", "ctrl-y":
+		txt := selectedInputText(st)
+		if txt == "" {
+			txt = st.text()
+		}
+		if txt != "" && CopyClipboard(txt) == nil {
+			st.toast = fmt.Sprintf("copied %d chars", utf8.RuneCountInString(txt))
+		}
+	case "toggle_mouse":
+		st.mouseOff = !st.mouseOff
+		if ui.IsTTY(os.Stdout) {
+			if st.mouseOff {
+				fmt.Print("\x1b[?1002l\x1b[?1000l")
+				st.toast = "native select on (F2/Alt-M mouse mode)"
+			} else {
+				fmt.Print("\x1b[?1000h\x1b[?1002h\x1b[?1006h")
+				st.toast = "mouse click/drag on"
+			}
+		}
 	case "newline":
 		insert([]rune{'\n'})
 	case "enter":
@@ -326,10 +460,10 @@ func (e *Editor) handle(st *state, k key) (string, Event, bool) {
 			changed = true
 		}
 	case "pageup":
-		return "", ScrollUp, true
+		return st.text(), ScrollUp, true
 	case "wheel_up":
 		if len(st.buf) == 0 && !e.menuOpen(st) {
-			return "", ScrollUp, true
+			return st.text(), ScrollUp, true
 		}
 		if strings.ContainsRune(string(st.buf), '\n') {
 			moveLine(st, -1)
@@ -353,21 +487,37 @@ func (e *Editor) handle(st *state, k key) (string, Event, bool) {
 		case e.menuOpen(st):
 			st.sel = (st.sel + delta + len(st.items)) % len(st.items)
 		case strings.ContainsRune(string(st.buf), '\n') && moveLine(st, delta):
+			st.selActive = false
 		default:
+			st.selActive = false
 			e.historyMove(st, delta)
 			changed = true
 		}
 	case "left":
+		st.selActive = false
 		st.cur = max(0, st.cur-1)
 	case "right":
+		st.selActive = false
 		st.cur = min(len(st.buf), st.cur+1)
 	case "home":
+		st.selActive = false
 		st.cur = lineStart(st.buf, st.cur)
 	case "end":
+		st.selActive = false
 		st.cur = lineEnd(st.buf, st.cur)
+	case "shift_left":
+		extendSel(func() { st.cur = max(0, st.cur-1) })
+	case "shift_right":
+		extendSel(func() { st.cur = min(len(st.buf), st.cur+1) })
+	case "shift_home":
+		extendSel(func() { st.cur = lineStart(st.buf, st.cur) })
+	case "shift_end":
+		extendSel(func() { st.cur = lineEnd(st.buf, st.cur) })
 	case "wordleft":
+		st.selActive = false
 		st.cur = wordLeft(st.buf, st.cur)
 	case "wordright":
+		st.selActive = false
 		for st.cur < len(st.buf) && st.buf[st.cur] == ' ' {
 			st.cur++
 		}
@@ -375,6 +525,10 @@ func (e *Editor) handle(st *state, k key) (string, Event, bool) {
 			st.cur++
 		}
 	case "backspace":
+		if deleteSelection(st) {
+			changed = true
+			break
+		}
 		if st.cur > 0 {
 			st.buf = append(st.buf[:st.cur-1], st.buf[st.cur:]...)
 			st.cur--
@@ -383,24 +537,41 @@ func (e *Editor) handle(st *state, k key) (string, Event, bool) {
 		}
 		changed = true
 	case "delete":
+		if deleteSelection(st) {
+			changed = true
+			break
+		}
 		if st.cur < len(st.buf) {
 			st.buf = append(st.buf[:st.cur], st.buf[st.cur+1:]...)
 			changed = true
 		}
 	case "wordback":
+		if deleteSelection(st) {
+			changed = true
+			break
+		}
 		w := wordLeft(st.buf, st.cur)
 		st.buf = append(st.buf[:w], st.buf[st.cur:]...)
 		st.cur = w
 		changed = true
 	case "kill":
+		st.selActive = false
 		st.buf = st.buf[:st.cur]
 		changed = true
 	case "killline":
+		st.selActive = false
 		st.buf, st.cur = st.buf[st.cur:], 0
 		changed = true
 	case "ctrl-c":
+		if sel := selectedInputText(st); sel != "" {
+			if CopyClipboard(sel) == nil {
+				st.toast = fmt.Sprintf("copied %d chars", utf8.RuneCountInString(sel))
+			}
+			st.selActive = false
+			break
+		}
 		if len(st.buf) > 0 || st.shell {
-			st.buf, st.cur, st.shell = nil, 0, false
+			st.buf, st.cur, st.shell, st.selActive = nil, 0, false, false
 			changed = true
 			break
 		}
@@ -408,6 +579,10 @@ func (e *Editor) handle(st *state, k key) (string, Event, bool) {
 	case "ctrl-d":
 		if len(st.buf) == 0 && !st.shell {
 			return "", EOF, true
+		}
+		if deleteSelection(st) {
+			changed = true
+			break
 		}
 		if st.cur < len(st.buf) {
 			st.buf = append(st.buf[:st.cur], st.buf[st.cur+1:]...)
@@ -419,6 +594,7 @@ func (e *Editor) handle(st *state, k key) (string, Event, bool) {
 	case "ctrl-o":
 		return st.text(), ToggleVerbose, true
 	case "ctrl-r":
+		st.selActive = false
 		st.histSearch = !st.histSearch
 		st.menuOff = false
 		st.sel = 0
@@ -428,9 +604,33 @@ func (e *Editor) handle(st *state, k key) (string, Event, bool) {
 		return st.text(), CycleMode, true
 	case "mouse_click":
 		if st.lastTextW > 0 {
+			st.dragging = true
+			st.selActive = false
 			st.pendingClick = &mousePos{col: k.x, row: k.y}
 			if st.queryCursor != nil {
 				st.queryCursor()
+			}
+		}
+	case "mouse_drag":
+		if st.dragging && st.lastTextW > 0 && st.firstTextRowScreen > 0 {
+			targetRow := k.y - st.firstTextRowScreen
+			targetCol := k.x - (3 + st.lastPW)
+			st.cur = cursorAt(st.buf, st.lastTextW, targetRow, targetCol)
+			st.selActive = st.cur != st.selAnchor
+		}
+	case "mouse_release":
+		if st.dragging {
+			st.dragging = false
+			if st.lastTextW > 0 && st.firstTextRowScreen > 0 {
+				targetRow := k.y - st.firstTextRowScreen
+				targetCol := k.x - (3 + st.lastPW)
+				st.cur = cursorAt(st.buf, st.lastTextW, targetRow, targetCol)
+				st.selActive = st.cur != st.selAnchor
+			}
+			if sel := selectedInputText(st); sel != "" {
+				if CopyClipboard(sel) == nil {
+					st.toast = fmt.Sprintf("copied %d chars", utf8.RuneCountInString(sel))
+				}
 			}
 		}
 	case "cpr":
@@ -438,9 +638,12 @@ func (e *Editor) handle(st *state, k key) (string, Event, bool) {
 			click := st.pendingClick
 			st.pendingClick = nil
 			firstTextRow := k.y - st.lastCR
+			st.firstTextRowScreen = firstTextRow
 			targetRow := click.row - firstTextRow
 			targetCol := click.col - (3 + st.lastPW)
 			st.cur = cursorAt(st.buf, st.lastTextW, targetRow, targetCol)
+			st.selAnchor = st.cur
+			st.selActive = false
 			changed = true
 		}
 	case "esc":
@@ -600,7 +803,13 @@ func clip(s string, w int) string {
 
 // layout wraps the buffer into rows of width w and locates the cursor.
 func layout(buf []rune, cur, w int) (rows []string, cr, cc int) {
+	rows, _, cr, cc = layoutWithStarts(buf, cur, w)
+	return rows, cr, cc
+}
+
+func layoutWithStarts(buf []rune, cur, w int) (rows []string, starts []int, cr, cc int) {
 	var row []rune
+	rowStart := 0
 	r, c := 0, 0
 	for i, ch := range buf {
 		if i == cur {
@@ -608,12 +817,14 @@ func layout(buf []rune, cur, w int) (rows []string, cr, cc int) {
 		}
 		if ch == '\n' {
 			rows = append(rows, string(row))
-			row, r, c = nil, r+1, 0
+			starts = append(starts, rowStart)
+			row, rowStart, r, c = nil, i+1, r+1, 0
 			continue
 		}
 		if c == w {
 			rows = append(rows, string(row))
-			row, r, c = nil, r+1, 0
+			starts = append(starts, rowStart)
+			row, rowStart, r, c = nil, i, r+1, 0
 			if i == cur {
 				cr, cc = r, c
 			}
@@ -625,10 +836,11 @@ func layout(buf []rune, cur, w int) (rows []string, cr, cc int) {
 		cr, cc = r, c
 		if c == w {
 			rows = append(rows, string(row))
-			row, cr, cc = nil, r+1, 0
+			starts = append(starts, rowStart)
+			row, rowStart, cr, cc = nil, len(buf), r+1, 0
 		}
 	}
-	return append(rows, string(row)), cr, cc
+	return append(rows, string(row)), append(starts, rowStart), cr, cc
 }
 
 func cursorAt(buf []rune, w, targetRow, targetCol int) int {
@@ -670,25 +882,51 @@ func cursorAt(buf []rune, w, targetRow, targetCol int) int {
 	return starts[targetRow] + targetCol
 }
 
-func (e *Editor) render(st *state, title string) {
-	w := termCols() - 1
-	if w < 30 {
-		w = 30
+// Cols returns the current terminal width in columns.
+func Cols() int { return termCols() }
+
+func highlightRowSelection(row string, rowStart, selA, selB int) string {
+	rs := []rune(row)
+	lo := max(0, selA-rowStart)
+	hi := min(len(rs), selB-rowStart)
+	if lo >= hi || lo >= len(rs) || hi <= 0 {
+		return row
 	}
+	left := string(rs[:lo])
+	mid := string(rs[lo:hi])
+	right := string(rs[hi:])
+	if !ui.Color {
+		return left + mid + right
+	}
+	return left + "\x1b[7m" + mid + "\x1b[27m" + right
+}
+
+func (e *Editor) buildBoxLines(st *state, title string, w int, focused bool, placeholder string, showMenu bool) (lines []string, cr, cc, firstTextRow, pw, textW int) {
 	prompt := e.prompt(st.shell)
-	pw := Visible(prompt)
-	textW := w - 4 - pw
-	rows, cr, cc := layout(st.buf, st.cur, textW)
+	pw = Visible(prompt)
+	textW = max(10, w-4-pw)
+	rows, starts, cr, cc := layoutWithStarts(st.buf, st.cur, textW)
+	selA, selB, hasSel := selectionRange(st)
 	st.lastCR, st.lastPW, st.lastTextW = cr, pw, textW
 	border, promptC := ui.Amber, ui.Gold
 	if st.shell {
 		border, promptC = ui.Yellow, ui.Yellow
 	}
-	var lines []string
+	if !focused {
+		border, promptC = ui.Dim, ui.Dim
+	}
 	if title != "" {
 		lines = append(lines, ui.Dim(clip(title, w)))
 	}
-	lines = append(lines, border("╭"+strings.Repeat("─", w-2)+"╮"))
+	firstTextRow = len(lines) + 1
+	boxLabel := "You"
+	if st.shell {
+		boxLabel = "You · shell !"
+	} else if !focused {
+		boxLabel = "Scroll Mode"
+	}
+	dashFill := max(0, w-5-utf8.RuneCountInString(boxLabel))
+	lines = append(lines, border("╭─ ")+ui.Bold(border(boxLabel))+border(" "+strings.Repeat("─", dashFill)+"╮"))
 	for i, row := range rows {
 		lead := strings.Repeat(" ", pw)
 		if i == 0 {
@@ -696,17 +934,19 @@ func (e *Editor) render(st *state, title string) {
 		}
 		content, vis := row, utf8.RuneCountInString(row)
 		if len(st.buf) == 0 && i == 0 {
-			hint := e.Placeholder
+			hint := placeholder
 			if st.shell {
 				hint = "shell command · backspace to leave shell mode"
 			}
 			content = ui.Dim(clip(hint, textW))
 			vis = Visible(content)
+		} else if hasSel {
+			content = highlightRowSelection(row, starts[i], selA, selB)
 		}
 		lines = append(lines, border("│ ")+lead+content+strings.Repeat(" ", max(0, textW-vis))+border(" │"))
 	}
 	lines = append(lines, border("╰"+strings.Repeat("─", w-2)+"╯"))
-	if e.menuOpen(st) {
+	if showMenu && e.menuOpen(st) {
 		nameW := 0
 		for _, it := range st.items {
 			nameW = max(nameW, utf8.RuneCountInString(it.Text))
@@ -724,9 +964,24 @@ func (e *Editor) render(st *state, title string) {
 		}
 	}
 	if e.Status != nil {
-		lines = append(lines, "  "+clip(e.Status(), w-2))
+		status := e.Status()
+		if st.toast != "" {
+			status = status + "  " + ui.Green("✓ "+st.toast)
+		}
+		lines = append(lines, "  "+clip(status, w-2))
+	} else if st.toast != "" {
+		lines = append(lines, "  "+ui.Green("✓ "+clip(st.toast, w-4)))
 	}
-	cursorRow := len(lines) - len(rows) - 1 - boolInt(e.menuOpen(st))*len(st.items) - boolInt(e.Status != nil) + cr
+	return lines, cr, cc, firstTextRow, pw, textW
+}
+
+func (e *Editor) render(st *state, title string) {
+	w := termCols() - 1
+	if w < 30 {
+		w = 30
+	}
+	lines, cr, cc, firstTextRow, pw, _ := e.buildBoxLines(st, title, w, true, e.Placeholder, true)
+	cursorRow := firstTextRow + cr
 	var b strings.Builder
 	if st.drawnAbove > 0 {
 		fmt.Fprintf(&b, "\x1b[%dA", st.drawnAbove)

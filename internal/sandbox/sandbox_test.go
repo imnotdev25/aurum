@@ -116,3 +116,74 @@ func TestRemoteSandboxProvidersDaytonaE2BNebius(t *testing.T) {
 		t.Fatal("expected daytona ephemeral sandbox to be deleted")
 	}
 }
+
+func TestBrickieSandboxProvider(t *testing.T) {
+	const tenant = "707d0855-80ab-4e1f-a156-f1c4546cbf52"
+	var sawCreate, sawCmd, sawDestroy bool
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/stable/tenants/"+tenant+"/workflow-runs/trigger", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			WorkflowName string         `json:"workflowName"`
+			Input        map[string]any `json:"input"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body.WorkflowName != brickieWorkflow {
+			t.Fatalf("unexpected workflow: %s", body.WorkflowName)
+		}
+		runID := "run-other"
+		switch body.Input["fn"] {
+		case "$create":
+			sawCreate = true
+			runID = "run-create"
+		case "$command":
+			sawCmd = true
+			runID = "run-cmd"
+		case "$destroy":
+			sawDestroy = true
+			runID = "run-destroy"
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"run": map[string]any{"metadata": map[string]any{"id": runID}, "status": "QUEUED"}})
+	})
+	mux.HandleFunc("/api/v1/stable/workflow-runs/", func(w http.ResponseWriter, r *http.Request) {
+		id := strings.TrimPrefix(r.URL.Path, "/api/v1/stable/workflow-runs/")
+		var out map[string]any
+		switch id {
+		case "run-create":
+			out = map[string]any{"sandboxId": "sb-brick-1", "output": map[string]any{"created": true}}
+		case "run-cmd":
+			out = map[string]any{
+				"sandboxId":  "sb-brick-1",
+				"snapshotId": "sb-brick-1/run-cmd",
+				"output":     map[string]any{"stdout": "brickie-ok\n", "stderr": "", "exitCode": 0},
+			}
+		default:
+			out = map[string]any{"sandboxId": "sb-brick-1", "output": map[string]any{}}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"run":   map[string]any{"metadata": map[string]any{"id": id}, "status": "COMPLETED"},
+			"tasks": []map[string]any{{"status": "COMPLETED", "output": out}},
+		})
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	// Dummy JWT carrying tenant sub + self-hosted server_url.
+	tok := "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI3MDdkMDg1NS04MGFiLTRlMWYtYTE1Ni1mMWM0NTQ2Y2JmNTIifQ.sig"
+	p := &Policy{
+		Mode: Workspace,
+		Remote: &RemoteConfig{
+			Provider: "brickie",
+			BaseURL:  srv.URL,
+			APIKey:   tok,
+			Image:    "alpine:3",
+			Client:   srv.Client(),
+		},
+	}
+	out, err := p.Run(context.Background(), t.TempDir(), "echo hi")
+	if err != nil || strings.TrimSpace(out) != "brickie-ok" {
+		t.Fatalf("brickie: out=%q err=%v", out, err)
+	}
+	if !sawCreate || !sawCmd || !sawDestroy {
+		t.Fatalf("missing brickie lifecycle calls: create=%v cmd=%v destroy=%v", sawCreate, sawCmd, sawDestroy)
+	}
+}

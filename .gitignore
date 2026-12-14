@@ -1,2 +1,17 @@
 /aurum
 /dist
+.aurum
+
+# Go build and test artifacts
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+coverage.txt
+
+# IDE and OS files
+.idea/
+.DS_Store

@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"fmt"
@@ -10,14 +10,13 @@ import (
 
 	"github.com/bhavik/aurum/internal/config"
 	"github.com/bhavik/aurum/internal/memory"
-	"github.com/bhavik/aurum/internal/provider"
 	"github.com/bhavik/aurum/internal/router"
 	"github.com/bhavik/aurum/internal/tools"
 	"github.com/bhavik/aurum/internal/tui"
 	"github.com/bhavik/aurum/internal/ui"
 )
 
-var allStatusFields = []string{"model", "provider", "effort", "context", "cost", "tps", "time", "mode", "approve", "sandbox", "worktree", "branch", "cwd", "mcp", "tasks"}
+var allStatusFields = []string{"model", "provider", "effort", "context", "cost", "budget", "tps", "time", "mode", "approve", "sandbox", "worktree", "queue", "branch", "cwd", "mcp", "tasks"}
 
 func (ap *app) statusFields() []string {
 	if len(ap.cfg.StatusLine) > 0 {
@@ -83,10 +82,29 @@ func (ap *app) statusSegment(name string) string {
 		if ap.agent == nil {
 			return ""
 		}
-		if c := provider.EstimateCost(ap.agent.Model, ap.agent.Usage); c > 0 {
+		c := ap.agent.SessionCost()
+		if ap.agent.SessionBudgetUSD > 0 {
+			ratio := c / ap.agent.SessionBudgetUSD
+			txt := fmt.Sprintf("$%.3f/$%.2f", c, ap.agent.SessionBudgetUSD)
+			switch {
+			case ratio >= 1.0:
+				return ui.Red(txt)
+			case ratio >= 0.8:
+				return ui.Yellow(txt)
+			default:
+				return ui.Dim(txt)
+			}
+		}
+		if c > 0 {
 			return ui.Dim(fmt.Sprintf("$%.4f", c))
 		}
 		return ui.Dim("$0.00")
+	case "budget":
+		if ap.agent == nil || ap.agent.SessionBudgetUSD <= 0 {
+			return ""
+		}
+		rem := max(0, ap.agent.SessionBudgetUSD-ap.agent.SessionCost())
+		return ui.Dim(fmt.Sprintf("rem:$%.2f", rem))
 	case "tps":
 		if ap.agent == nil || ap.agent.LastTPS <= 0 {
 			return ""
@@ -105,9 +123,12 @@ func (ap *app) statusSegment(name string) string {
 			return ui.Yellow("plan")
 		}
 		if ap.agent.Pinned != "" {
+			if ap.agent.Pinned == "normal" {
+				return ui.Dim("normal")
+			}
 			return ui.Cyan(ap.agent.Pinned)
 		}
-		if ap.agent.Last.Mode != "" {
+		if ap.agent.Last.Mode == "code" || ap.agent.Last.Mode == "research" {
 			return ui.Dim("auto(") + ui.Cyan(ap.agent.Last.Mode) + ui.Dim(")")
 		}
 		return ui.Dim("auto")
@@ -126,6 +147,17 @@ func (ap *app) statusSegment(name string) string {
 			return ""
 		}
 		return ui.Amber("wt:" + ap.worktree.Name)
+	case "queue":
+		if ap.queue == nil {
+			return ""
+		}
+		if n := ap.queue.PendingCount(); n > 0 {
+			return ui.Cyan(fmt.Sprintf("q:%s(%d)", ap.queue.Backend(), n))
+		}
+		if ap.queue.Backend() == "hatchet" {
+			return ui.Dim("q:hatchet")
+		}
+		return ""
 	case "branch":
 		if b := ap.gitBranch(); b != "" {
 			return ui.Amber("⎇ " + b)
@@ -143,13 +175,25 @@ func (ap *app) statusSegment(name string) string {
 		}
 		return ui.Dim(fmt.Sprintf("mcp:%d", n))
 	case "tasks":
-		if ap.agent == nil || ap.agent.Tools == nil || ap.agent.Tools.Tasks == nil {
+		if ap.agent == nil || ap.agent.Tools == nil {
 			return ""
 		}
-		if n := ap.agent.Tools.Tasks.Running(); n > 0 {
-			return ui.Cyan(fmt.Sprintf("tasks:%d", n))
+		var parts []string
+		if ap.agent.Tools.TaskBoard != nil {
+			pend, prog, _, _ := ap.agent.Tools.TaskBoard.Counts()
+			if pend+prog > 0 {
+				parts = append(parts, fmt.Sprintf("board:%d", pend+prog))
+			}
 		}
-		return ""
+		if ap.agent.Tools.Tasks != nil {
+			if n := ap.agent.Tools.Tasks.Running(); n > 0 {
+				parts = append(parts, fmt.Sprintf("bg:%d", n))
+			}
+		}
+		if len(parts) == 0 {
+			return ""
+		}
+		return ui.Cyan(strings.Join(parts, " "))
 	}
 	return ""
 }
@@ -291,7 +335,7 @@ func (ap *app) completeInput(before string) ([]tui.Item, int) {
 			{Text: "/connect", Desc: "connect provider & API key", Submit: true},
 			{Text: "/effort", Desc: "set reasoning effort (off..max)"},
 			{Text: "/statusline", Desc: "configure status line fields"},
-			{Text: "/mode", Desc: "pin chat, code, research, or auto"},
+			{Text: "/mode", Desc: "pin normal, code, research, or auto"},
 			{Text: "/approve", Desc: "set approval mode (manual, edit)"},
 			{Text: "/sandbox", Desc: "set sandbox mode or provider"},
 			{Text: "/plan", Desc: "toggle read-only plan mode", Submit: true},
@@ -300,14 +344,29 @@ func (ap *app) completeInput(before string) ([]tui.Item, int) {
 			{Text: "/cron", Desc: "manage scheduled cron prompts"},
 			{Text: "/add", Desc: "add mcp, provider, skill, or sandbox"},
 			{Text: "/mcp", Desc: "list or login to MCP servers"},
-			{Text: "/hooks", Desc: "manage lifecycle hooks & protected paths"},
+			{Text: "/hooks", Desc: "manage shell hooks, protected paths & agent hooks"},
+			{Text: "/agenthooks", Desc: "manage post-turn prompt hooks by folder/extension"},
+			{Text: "/tasks", Desc: "manage persistent project task board & bg jobs"},
 			{Text: "/lsp", Desc: "check language servers & diagnostics"},
 			{Text: "/worktree", Desc: "manage isolated git worktrees"},
+			{Text: "/btw", Desc: "ask a quick side question without interrupting"},
+			{Text: "/queue", Desc: "manage local/Hatchet queue & crons"},
+			{Text: "/harness", Desc: "customize prompts, components, and safety"},
+			{Text: "/safety", Desc: "configure auto approval classifier (onnx/clef/jev)"},
 			{Text: "/eval", Desc: "router calibration ECE & harness telemetry", Submit: true},
 			{Text: "/agents", Desc: "list or run sub-agent workflows"},
 			{Text: "/resume", Desc: "resume a saved session (or last)"},
+			{Text: "/search", Desc: "search full transcripts across saved sessions"},
+			{Text: "/fork", Desc: "branch current session into a new session ID"},
 			{Text: "/sessions", Desc: "resume a saved session", Submit: true},
 			{Text: "/compact", Desc: "summarize conversation", Submit: true},
+			{Text: "/context", Desc: "inspect/edit/remove context messages"},
+			{Text: "/export", Desc: "export conversation (html, markdown, jsonl)"},
+			{Text: "/budget", Desc: "set per-session USD cost cap ($amt | off)"},
+			{Text: "/style", Desc: "set output style (concise, explanatory, learning)"},
+			{Text: "/config", Desc: "view or update config.toml settings"},
+			{Text: "/edit", Desc: "rewind and edit an earlier prompt", Submit: true},
+			{Text: "/update", Desc: "check or install latest aurum release", Submit: true},
 			{Text: "/scroll", Desc: "scroll through session responses", Submit: true},
 			{Text: "/memory", Desc: "inspect project/global/episodic/taste memory"},
 			{Text: "/taste", Desc: "inspect or distill learned user taste"},

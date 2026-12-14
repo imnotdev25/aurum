@@ -357,3 +357,137 @@ func TestBackfillEpisodesOnStartupSkipsExisting(t *testing.T) {
 		t.Fatalf("expected 2 episodes total, got %+v", eps)
 	}
 }
+
+func TestAskBTWIsolatedDoesNotMutateHistory(t *testing.T) {
+	p := &scripted{responses: []provider.Response{
+		text("main turn answer"),
+		text("side answer: 8080"),
+	}}
+	a, _ := newAgent(t, p)
+	if _, err := a.Turn(context.Background(), "hello main turn"); err != nil {
+		t.Fatal(err)
+	}
+	beforeMsgs := a.Messages()
+	btw, err := a.AskBTW(context.Background(), "what port?")
+	if err != nil || !strings.Contains(btw, "8080") {
+		t.Fatalf("AskBTW: %q err=%v", btw, err)
+	}
+	if a.Messages() != beforeMsgs {
+		t.Fatalf("AskBTW must not mutate session history: got %d want %d", a.Messages(), beforeMsgs)
+	}
+	if len(p.requests[1].Tools) != 0 {
+		t.Fatalf("AskBTW should not attach tool schemas, got %d", len(p.requests[1].Tools))
+	}
+}
+
+func TestAgentHookFiresPostTurnOnlyWhenEnabledAndMatched(t *testing.T) {
+	writeApp, _ := json.Marshal(map[string]any{"path": "app/api.py", "content": "def endpoint(): return 1\n"})
+	p := &scripted{responses: []provider.Response{
+		{Content: []provider.Block{{Type: "tool_use", ID: "1", Name: "write_file", Input: writeApp}}},
+		text("updated endpoint"),
+		text("updated FastAPI tests and verified"),
+	}}
+	a, dir := newAgent(t, p)
+	a.VerifyEdits = false
+	a.Hooks = hooks.New(config.HooksConfig{}, dir)
+	if _, err := a.Hooks.AddAgentHook("fastapi-tests", []string{"app/", ".py"}, "Any changes in app should update pytest test cases."); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := a.Turn(context.Background(), "add endpoint in app/api.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "updated endpoint") || !strings.Contains(out, "updated FastAPI tests") {
+		t.Fatalf("expected main reply + post-turn agent hook reply, got:\n%s", out)
+	}
+	if len(p.requests) != 3 {
+		t.Fatalf("expected 3 total model requests (2 main + 1 hook), got %d", len(p.requests))
+	}
+}
+
+func TestSessionExportHTMLMarkdownJSONL(t *testing.T) {
+	p := &scripted{responses: []provider.Response{text("hello from aurum <script>alert(1)</script>")}}
+	a, dir := newAgent(t, p)
+	a.Model = "claude-sonnet-5-5"
+	if _, err := a.Turn(context.Background(), "hi there"); err != nil {
+		t.Fatal(err)
+	}
+
+	md, err := a.Export("markdown")
+	if err != nil || !strings.Contains(md, "## You") || !strings.Contains(md, "## Aurum") {
+		t.Fatalf("markdown export failed: %v\n%s", err, md)
+	}
+	htmlOut, err := a.Export("html")
+	if err != nil || !strings.Contains(htmlOut, "<!DOCTYPE html>") || strings.Contains(htmlOut, "<script>alert(1)</script>") {
+		t.Fatalf("html export failed or unescaped script: %v\n%s", err, htmlOut)
+	}
+	jsonlOut, err := a.Export("jsonl")
+	if err != nil || !strings.Contains(jsonlOut, `"type":"meta"`) || !strings.Contains(jsonlOut, `"type":"message"`) {
+		t.Fatalf("jsonl export failed: %v\n%s", err, jsonlOut)
+	}
+	dest, err := WriteExport("", filepath.Join(dir, ".aurum"), a.Session, "html", htmlOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dest); err != nil {
+		t.Fatalf("expected written export at %s: %v", dest, err)
+	}
+}
+
+func TestSessionCostBudgetEnforced(t *testing.T) {
+	// Opus rate is $15/M input + $75/M output. 100k input = $1.50.
+	highUsageResp := provider.Response{Content: []provider.Block{{Type: "text", Text: "step1"}}}
+	highUsageResp.Usage.InputTokens = 100_000
+	highUsageResp.Usage.OutputTokens = 1_000
+
+	p := &scripted{responses: []provider.Response{highUsageResp, text("step2")}}
+	a, _ := newAgent(t, p)
+	a.Model = "claude-opus-4-5"
+	a.SessionBudgetUSD = 1.00
+
+	if _, err := a.Turn(context.Background(), "first turn"); err != nil {
+		t.Fatal(err)
+	}
+	if a.SessionCost() < 1.0 {
+		t.Fatalf("expected cost >= $1.00, got %.4f", a.SessionCost())
+	}
+	if _, err := a.Turn(context.Background(), "second turn"); err == nil || !strings.Contains(err.Error(), "budget reached") {
+		t.Fatalf("expected budget error on second turn, got %v", err)
+	}
+}
+
+func TestSessionForkAndTranscriptSearch(t *testing.T) {
+	sessDir := t.TempDir()
+	p := &scripted{responses: []provider.Response{text("initial migration plan"), text("forked rollback notes")}}
+	a, cwd := newAgent(t, p)
+	a.SessionDir = sessDir
+
+	if _, err := a.Turn(context.Background(), "help migrate postgres schema"); err != nil {
+		t.Fatal(err)
+	}
+	origID := a.Session
+	oldFrom, forkedID, err := a.Fork("schema rollback branch")
+	if err != nil {
+		t.Fatalf("Fork failed: %v", err)
+	}
+	if oldFrom != origID || forkedID == "" || forkedID == origID || a.SessionTitle != "schema rollback branch" {
+		t.Fatalf("unexpected fork metadata: old=%q new=%q title=%q", oldFrom, forkedID, a.SessionTitle)
+	}
+	if _, err := a.Turn(context.Background(), "write rollback SQL script"); err != nil {
+		t.Fatal(err)
+	}
+
+	all := Sessions(sessDir, cwd)
+	if len(all) != 2 {
+		t.Fatalf("expected both original and forked sessions saved, got %d", len(all))
+	}
+	hits := SearchSessions(all, "rollback sql")
+	if len(hits) != 1 || hits[0].Session.ID != forkedID || hits[0].MatchCount == 0 {
+		t.Fatalf("unexpected SearchSessions result: %+v", hits)
+	}
+	migHits := SearchSessions(all, "initial migration plan")
+	if len(migHits) != 2 {
+		t.Fatalf("expected both original & fork to match shared prefix, got %d", len(migHits))
+	}
+}

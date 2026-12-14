@@ -24,7 +24,8 @@ import (
 // configured in config.toml under [providers.<name>].
 type CustomProvider struct {
 	Name          string `toml:"name,omitempty" json:"name,omitempty"`
-	Type          string `toml:"type" json:"type"` // anthropic | anthropic-compatible | openai | openai-compatible
+	Type          string `toml:"type" json:"type"` // anthropic | anthropic-compatible | openai | openai-compatible | openai-responses
+	API           string `toml:"api,omitempty" json:"api,omitempty"` // chat | responses
 	BaseURL       string `toml:"base_url" json:"base_url"`
 	Model         string `toml:"model" json:"model"`
 	SmallModel    string `toml:"small_model,omitempty" json:"small_model,omitempty"`
@@ -43,10 +44,15 @@ func (p CustomProvider) Spec(id string) provider.Spec {
 		ctx = provider.ContextForModel(p.Model, 128_000)
 	}
 	local := p.Key == "" && p.KeyEnv == "" && isLocalEndpoint(p.BaseURL)
+	api := strings.ToLower(strings.TrimSpace(p.API))
+	if api == "" && strings.Contains(strings.ToLower(p.Type), "responses") {
+		api = "responses"
+	}
 	return provider.Spec{
 		ID:         id,
 		Name:       name,
 		Kind:       provider.NormalizeKind(p.Type),
+		API:        api,
 		BaseURL:    p.BaseURL,
 		KeyEnv:     p.KeyEnv,
 		Model:      p.Model,
@@ -74,8 +80,9 @@ type Config struct {
 	BaseURLs      map[string]string         `toml:"base_urls,omitempty" json:"base_urls,omitempty"`
 	Providers     map[string]CustomProvider `toml:"providers,omitempty" json:"providers,omitempty"`
 	// ContextWindow overrides the provider/model default (tokens); used for auto-compact.
-	ContextWindow int     `toml:"context_window,omitempty" json:"context_window,omitempty"`
-	CompactAt     float64 `toml:"compact_at,omitempty" json:"compact_at,omitempty"`
+	ContextWindow    int     `toml:"context_window,omitempty" json:"context_window,omitempty"`
+	CompactAt        float64 `toml:"compact_at,omitempty" json:"compact_at,omitempty"`
+	SessionBudgetUSD float64 `toml:"session_budget_usd,omitempty" json:"session_budget_usd,omitempty"`
 
 	// ApprovalMode controls tool confirmations: manual | edit (auto reserved).
 	ApprovalMode string `toml:"approval_mode,omitempty" json:"approval_mode,omitempty"`
@@ -88,8 +95,64 @@ type Config struct {
 	StatusLine      []string                 `toml:"status_line,omitempty" json:"status_line,omitempty"`
 	Hooks           HooksConfig              `toml:"hooks,omitempty" json:"hooks,omitempty"`
 	LSP             map[string]LSPConfig     `toml:"lsp,omitempty" json:"lsp,omitempty"`
+	Queue           QueueConfig              `toml:"queue,omitempty" json:"queue,omitempty"`
+	SkillsHome      string                   `toml:"skills_home,omitempty" json:"skills_home,omitempty"`
+	Prompts         PromptConfig             `toml:"prompts,omitempty" json:"prompts,omitempty"`
+	Harness         HarnessConfig            `toml:"harness,omitempty" json:"harness,omitempty"`
+	Safety          SafetyConfig             `toml:"safety,omitempty" json:"safety,omitempty"`
 	// SandboxNoNetwork blocks network access for sandboxed commands.
 	SandboxNoNetwork bool `toml:"sandbox_no_network,omitempty" json:"sandbox_no_network,omitempty"`
+}
+
+// PromptConfig customizes system prompts and extra instructions globally or per mode.
+type PromptConfig struct {
+	SystemPrompt       string `toml:"system_prompt,omitempty" json:"system_prompt,omitempty"`
+	AppendInstructions string `toml:"append_instructions,omitempty" json:"append_instructions,omitempty"`
+	ChatPrompt         string `toml:"chat_prompt,omitempty" json:"chat_prompt,omitempty"`
+	CodePrompt         string `toml:"code_prompt,omitempty" json:"code_prompt,omitempty"`
+	ResearchPrompt     string `toml:"research_prompt,omitempty" json:"research_prompt,omitempty"`
+}
+
+// HarnessConfig customizes every harness loop, prediction, masking, and component setting.
+type HarnessConfig struct {
+	MaxSteps             int      `toml:"max_steps,omitempty" json:"max_steps,omitempty"`
+	VerifyEdits          *bool    `toml:"verify_edits,omitempty" json:"verify_edits,omitempty"`
+	RequireSpawnApproval *bool    `toml:"require_spawn_approval,omitempty" json:"require_spawn_approval,omitempty"`
+	AskBelow             float64  `toml:"ask_below,omitempty" json:"ask_below,omitempty"`
+	TopKTools            int      `toml:"top_k_tools,omitempty" json:"top_k_tools,omitempty"`
+	SmallIntent          *bool    `toml:"small_intent,omitempty" json:"small_intent,omitempty"`
+	DisabledTools        []string `toml:"disabled_tools,omitempty" json:"disabled_tools,omitempty"`
+	MaskKeep             int      `toml:"mask_keep,omitempty" json:"mask_keep,omitempty"`
+	MaskBudget           int      `toml:"mask_budget,omitempty" json:"mask_budget,omitempty"`
+	RefineThreshold      int      `toml:"refine_threshold,omitempty" json:"refine_threshold,omitempty"`
+	DisabledComponents   []string `toml:"disabled_components,omitempty" json:"disabled_components,omitempty"`
+}
+
+// SafetyConfig configures harmful-action classification for auto approval mode.
+type SafetyConfig struct {
+	Classifier string  `toml:"classifier,omitempty" json:"classifier,omitempty"` // auto | local | jev | clef | onnx
+	Threshold  float64 `toml:"threshold,omitempty" json:"threshold,omitempty"`   // ask user at or above threshold (default 0.5)
+	BlockAt    float64 `toml:"block_at,omitempty" json:"block_at,omitempty"`     // hard-block at or above block_at (default 0.85)
+	JevURL     string  `toml:"jev_url,omitempty" json:"jev_url,omitempty"`
+	JevKeyEnv  string  `toml:"jev_key_env,omitempty" json:"jev_key_env,omitempty"`
+	ClefURL    string  `toml:"clef_url,omitempty" json:"clef_url,omitempty"`
+	ClefKeyEnv string  `toml:"clef_key_env,omitempty" json:"clef_key_env,omitempty"`
+	ClefModel  string  `toml:"clef_model,omitempty" json:"clef_model,omitempty"`
+	ONNXModel  string  `toml:"onnx_model,omitempty" json:"onnx_model,omitempty"`
+	ONNXCmd    string  `toml:"onnx_cmd,omitempty" json:"onnx_cmd,omitempty"`
+}
+
+// QueueConfig configures local or Hatchet (Cloud / self-hosted) message and cron queues.
+type QueueConfig struct {
+	Backend             string `toml:"backend,omitempty" json:"backend,omitempty"` // local | hatchet
+	HatchetToken        string `toml:"hatchet_token,omitempty" json:"hatchet_token,omitempty"`
+	HatchetTokenEnv     string `toml:"hatchet_token_env,omitempty" json:"hatchet_token_env,omitempty"`
+	HatchetAPIURL       string `toml:"hatchet_api_url,omitempty" json:"hatchet_api_url,omitempty"`
+	HatchetServerURL    string `toml:"hatchet_server_url,omitempty" json:"hatchet_server_url,omitempty"`
+	HatchetTLSStrategy  string `toml:"hatchet_tls_strategy,omitempty" json:"hatchet_tls_strategy,omitempty"`
+	HatchetTenantID     string `toml:"hatchet_tenant_id,omitempty" json:"hatchet_tenant_id,omitempty"`
+	HatchetWorkflow     string `toml:"hatchet_workflow,omitempty" json:"hatchet_workflow,omitempty"`
+	HatchetCronWorkflow string `toml:"hatchet_cron_workflow,omitempty" json:"hatchet_cron_workflow,omitempty"`
 }
 
 // HookRule defines one lifecycle shell hook in config.toml.
@@ -99,13 +162,24 @@ type HookRule struct {
 	TimeoutSec int    `toml:"timeout_sec,omitempty" json:"timeout_sec,omitempty"`
 }
 
-// HooksConfig configures lifecycle hooks and protected file patterns.
+// AgentHook triggers a follow-up agent prompt after a turn finishes whenever
+// changed files match Paths (folders, globs, or extensions).
+type AgentHook struct {
+	Name    string   `toml:"name" json:"name"`
+	Enabled bool     `toml:"enabled" json:"enabled"`
+	Paths   []string `toml:"paths,omitempty" json:"paths,omitempty"`
+	Prompt  string   `toml:"prompt" json:"prompt"`
+	Global  bool     `toml:"-" json:"-"`
+}
+
+// HooksConfig configures lifecycle hooks, agent hooks, and protected file patterns.
 type HooksConfig struct {
-	ProtectedPaths []string   `toml:"protected_paths,omitempty" json:"protected_paths,omitempty"`
-	PreTool        []HookRule `toml:"pre_tool,omitempty" json:"pre_tool,omitempty"`
-	PostEdit       []HookRule `toml:"post_edit,omitempty" json:"post_edit,omitempty"`
-	PostTool       []HookRule `toml:"post_tool,omitempty" json:"post_tool,omitempty"`
-	PreExit        []HookRule `toml:"pre_exit,omitempty" json:"pre_exit,omitempty"`
+	ProtectedPaths []string    `toml:"protected_paths,omitempty" json:"protected_paths,omitempty"`
+	PreTool        []HookRule  `toml:"pre_tool,omitempty" json:"pre_tool,omitempty"`
+	PostEdit       []HookRule  `toml:"post_edit,omitempty" json:"post_edit,omitempty"`
+	PostTool       []HookRule  `toml:"post_tool,omitempty" json:"post_tool,omitempty"`
+	PreExit        []HookRule  `toml:"pre_exit,omitempty" json:"pre_exit,omitempty"`
+	AgentHooks     []AgentHook `toml:"agent_hooks,omitempty" json:"agent_hooks,omitempty"`
 }
 
 // LSPConfig configures a custom language server in config.toml under [lsp.<lang>].

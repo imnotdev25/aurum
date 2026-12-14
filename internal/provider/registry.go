@@ -16,10 +16,10 @@ import (
 // Model is left empty where aurum shouldn't guess: the user picks one from
 // the provider's live model list (/models).
 type Spec struct {
-	ID, Name, Kind, BaseURL, KeyEnv string
-	Model, SmallModel               string
-	Local                           bool
-	Context                         int
+	ID, Name, Kind, API, BaseURL, KeyEnv string
+	Model, SmallModel                    string
+	Local                                bool
+	Context                              int
 }
 
 var Specs = []Spec{
@@ -88,7 +88,11 @@ func New(s Spec, key, baseURL string) Provider {
 	if NormalizeKind(s.Kind) == "anthropic" {
 		return &Anthropic{Key: key, BaseURL: baseURL}
 	}
-	o := &OpenAI{Key: key, BaseURL: baseURL}
+	o := &OpenAI{
+		Key:          key,
+		BaseURL:      baseURL,
+		UseResponses: strings.EqualFold(s.API, "responses"),
+	}
 	if s.ID == "openai" {
 		o.MaxTokensKey = "max_completion_tokens"
 	}

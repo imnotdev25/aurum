@@ -128,8 +128,11 @@ func TestApprovalModesManualAndEdit(t *testing.T) {
 		t.Fatal("edit mode should still require approval for risky bash")
 	}
 
-	// Auto mode is reserved and falls back to manual.
-	if m, ok := ParseApprovalMode("auto"); ok || m != ApproveManual {
-		t.Fatalf("expected auto to be reserved fallback to manual, got (%q, %v)", m, ok)
+	// Auto mode parses cleanly and unknown modes fall back to manual.
+	if m, ok := ParseApprovalMode("auto"); !ok || m != ApproveAuto {
+		t.Fatalf("expected ApproveAuto, got (%q, %v)", m, ok)
+	}
+	if m, ok := ParseApprovalMode("unknown-mode"); ok || m != ApproveManual {
+		t.Fatalf("expected unknown mode fallback to manual, got (%q, %v)", m, ok)
 	}
 }

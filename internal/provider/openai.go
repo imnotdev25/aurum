@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -22,6 +23,8 @@ type OpenAI struct {
 	Client  *http.Client
 	// MaxTokensKey is "max_tokens" by default; OpenAI's own API wants "max_completion_tokens".
 	MaxTokensKey string
+	// UseResponses switches transport from /chat/completions to OpenAI /v1/responses.
+	UseResponses bool
 }
 
 type oaCall struct {
@@ -34,17 +37,25 @@ type oaCall struct {
 }
 
 func (o *OpenAI) Complete(ctx context.Context, r Request) (Response, error) {
+	if o.UseResponses {
+		return o.completeResponses(ctx, r)
+	}
 	var msgs []map[string]any
 	if r.System != "" {
 		msgs = append(msgs, map[string]any{"role": "system", "content": r.System})
 	}
 	for _, m := range r.Messages {
 		var text strings.Builder
+		var images []*ImageSource
 		var calls []oaCall
 		for _, b := range m.Content {
 			switch b.Type {
 			case "text":
 				text.WriteString(b.Text)
+			case "image":
+				if b.Source != nil && b.Source.Data != "" {
+					images = append(images, b.Source)
+				}
 			case "tool_use":
 				c := oaCall{ID: b.ID, Type: "function"}
 				c.Function.Name, c.Function.Arguments = b.Name, string(b.Input)
@@ -54,8 +65,24 @@ func (o *OpenAI) Complete(ctx context.Context, r Request) (Response, error) {
 				msgs = append(msgs, map[string]any{"role": "tool", "tool_call_id": b.ToolUseID, "content": b.Content})
 			}
 		}
-		if text.Len() > 0 || len(calls) > 0 {
-			msg := map[string]any{"role": m.Role, "content": text.String()}
+		if text.Len() > 0 || len(images) > 0 || len(calls) > 0 {
+			var content any = text.String()
+			if len(images) > 0 {
+				var parts []map[string]any
+				if text.Len() > 0 {
+					parts = append(parts, map[string]any{"type": "text", "text": text.String()})
+				}
+				for _, img := range images {
+					parts = append(parts, map[string]any{
+						"type": "image_url",
+						"image_url": map[string]any{
+							"url": "data:" + img.MediaType + ";base64," + img.Data,
+						},
+					})
+				}
+				content = parts
+			}
+			msg := map[string]any{"role": m.Role, "content": content}
 			if len(calls) > 0 {
 				msg["tool_calls"] = calls
 			}
@@ -90,40 +117,48 @@ func (o *OpenAI) Complete(ctx context.Context, r Request) (Response, error) {
 		body["stream_options"] = map[string]any{"include_usage": true}
 	}
 
-	base := strings.TrimSuffix(o.BaseURL, "/")
-	if base == "" {
-		base = "http://localhost:11434/v1"
-	}
+	base := normalizeOpenAIBaseURL(o.BaseURL)
 	client := o.Client
 	if client == nil {
 		client = &http.Client{Timeout: 5 * time.Minute}
 	}
-	res, err := o.doChat(ctx, client, base, body)
-	if err != nil {
-		return Response{}, err
-	}
-	if res.StatusCode == 400 && r.OnText != nil {
+
+	var res *http.Response
+	var err error
+	for attempt := 0; attempt < 5; attempt++ {
+		res, err = o.doChat(ctx, client, base, body)
+		if err != nil {
+			return Response{}, err
+		}
+		if res.StatusCode != 400 {
+			break
+		}
 		data, _ := io.ReadAll(res.Body)
 		res.Body.Close()
-		if strings.Contains(string(data), "stream_options") {
-			delete(body, "stream_options")
-			res, err = o.doChat(ctx, client, base, body)
-			if err != nil {
-				return Response{}, err
+		if !relaxOpenAI400(body, string(data)) {
+			if isResponsesRequiredError(res.StatusCode, string(data)) {
+				return o.completeResponses(ctx, r)
 			}
-		} else {
 			return Response{}, fmt.Errorf("openai-compatible %d: %.300s", res.StatusCode, data)
 		}
 	}
 	defer res.Body.Close()
 	if res.StatusCode != 200 {
 		data, _ := io.ReadAll(res.Body)
+		if isResponsesRequiredError(res.StatusCode, string(data)) {
+			return o.completeResponses(ctx, r)
+		}
 		return Response{}, fmt.Errorf("openai-compatible %d: %.300s", res.StatusCode, data)
 	}
-	if r.OnText != nil && strings.Contains(strings.ToLower(res.Header.Get("content-type")), "text/event-stream") {
-		return readOpenAISSE(res.Body, r.OnText)
+	ct := strings.ToLower(res.Header.Get("content-type"))
+	br := bufio.NewReaderSize(res.Body, 64<<10)
+	if r.OnText != nil && isSSEStream(ct, br) {
+		return readOpenAISSE(br, r.OnText)
 	}
-	data, _ := io.ReadAll(res.Body)
+	data, err := io.ReadAll(br)
+	if err != nil {
+		return Response{}, err
+	}
 	var out struct {
 		Choices []struct {
 			Message struct {
@@ -173,6 +208,57 @@ func (o *OpenAI) Complete(ctx context.Context, r Request) (Response, error) {
 	return resp, nil
 }
 
+func normalizeOpenAIBaseURL(raw string) string {
+	base := strings.TrimSuffix(strings.TrimSpace(raw), "/")
+	if base == "" {
+		return "http://localhost:11434/v1"
+	}
+	if u, err := url.Parse(base); err == nil && (u.Path == "" || u.Path == "/") {
+		return base + "/v1"
+	}
+	return base
+}
+
+func relaxOpenAI400(body map[string]any, errText string) bool {
+	lower := strings.ToLower(errText)
+	if _, has := body["stream_options"]; has && (strings.Contains(lower, "stream_options") || strings.Contains(lower, "include_usage")) {
+		delete(body, "stream_options")
+		return true
+	}
+	if maxTok, has := body["max_tokens"]; has && strings.Contains(lower, "max_tokens") && strings.Contains(lower, "max_completion_tokens") {
+		delete(body, "max_tokens")
+		body["max_completion_tokens"] = maxTok
+		return true
+	}
+	if _, has := body["prompt_cache_key"]; has && strings.Contains(lower, "prompt_cache_key") {
+		delete(body, "prompt_cache_key")
+		return true
+	}
+	if _, has := body["reasoning_effort"]; has && strings.Contains(lower, "reasoning_effort") {
+		delete(body, "reasoning_effort")
+		return true
+	}
+	if streaming, _ := body["stream"].(bool); streaming && strings.Contains(lower, "stream") {
+		delete(body, "stream")
+		delete(body, "stream_options")
+		return true
+	}
+	return false
+}
+
+func isSSEStream(contentType string, br *bufio.Reader) bool {
+	if strings.Contains(contentType, "text/event-stream") {
+		return true
+	}
+	if strings.Contains(contentType, "application/json") {
+		return false
+	}
+	// Sniff first few bytes when proxies omit or alter SSE Content-Type headers.
+	peek, _ := br.Peek(64)
+	trimmed := strings.TrimSpace(string(peek))
+	return strings.HasPrefix(trimmed, "data:") || strings.HasPrefix(trimmed, "event:") || strings.HasPrefix(trimmed, ":")
+}
+
 func (o *OpenAI) doChat(ctx context.Context, client *http.Client, base string, body map[string]any) (*http.Response, error) {
 	raw, _ := json.Marshal(body)
 	req, err := http.NewRequestWithContext(ctx, "POST", base+"/chat/completions", bytes.NewReader(raw))
@@ -180,6 +266,9 @@ func (o *OpenAI) doChat(ctx context.Context, client *http.Client, base string, b
 		return nil, err
 	}
 	req.Header.Set("content-type", "application/json")
+	if streaming, _ := body["stream"].(bool); streaming {
+		req.Header.Set("accept", "text/event-stream")
+	}
 	if o.Key != "" {
 		req.Header.Set("authorization", "Bearer "+o.Key)
 	}
@@ -209,11 +298,15 @@ func readOpenAISSE(r io.Reader, onText func(string)) (Response, error) {
 			continue
 		}
 		var chunk struct {
+			Error *struct {
+				Message string `json:"message"`
+				Type    string `json:"type"`
+			} `json:"error"`
 			Choices []struct {
 				Delta struct {
-					Content          string `json:"content"`
-					ReasoningContent string `json:"reasoning_content"`
-					Reasoning        string `json:"reasoning"`
+					Content          json.RawMessage `json:"content"`
+					ReasoningContent string          `json:"reasoning_content"`
+					Reasoning        string          `json:"reasoning"`
 					ToolCalls        []struct {
 						Index    int    `json:"index"`
 						ID       string `json:"id"`
@@ -236,6 +329,9 @@ func readOpenAISSE(r io.Reader, onText func(string)) (Response, error) {
 		if json.Unmarshal([]byte(data), &chunk) != nil {
 			continue
 		}
+		if chunk.Error != nil && chunk.Error.Message != "" {
+			return Response{}, fmt.Errorf("openai stream error: %s", chunk.Error.Message)
+		}
 		if chunk.Usage != nil {
 			resp.Usage.InputTokens = chunk.Usage.PromptTokens
 			resp.Usage.OutputTokens = chunk.Usage.CompletionTokens
@@ -253,10 +349,10 @@ func readOpenAISSE(r io.Reader, onText func(string)) (Response, error) {
 		if rc := ch.Delta.ReasoningContent + ch.Delta.Reasoning; rc != "" {
 			reasoning.WriteString(rc)
 		}
-		if ch.Delta.Content != "" {
-			text.WriteString(ch.Delta.Content)
+		if dc := decodeDeltaContent(ch.Delta.Content); dc != "" {
+			text.WriteString(dc)
 			if onText != nil {
-				onText(ch.Delta.Content)
+				onText(dc)
 			}
 		}
 		for _, tc := range ch.Delta.ToolCalls {
@@ -301,4 +397,28 @@ func readOpenAISSE(r io.Reader, onText func(string)) (Response, error) {
 		}
 	}
 	return resp, nil
+}
+
+func decodeDeltaContent(raw json.RawMessage) string {
+	if len(raw) == 0 || string(raw) == "null" {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return s
+	}
+	var parts []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(raw, &parts) == nil {
+		var b strings.Builder
+		for _, p := range parts {
+			if p.Text != "" {
+				b.WriteString(p.Text)
+			}
+		}
+		return b.String()
+	}
+	return ""
 }

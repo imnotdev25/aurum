@@ -19,7 +19,7 @@ type Skill struct {
 	Path        string
 }
 
-var allModes = []string{"chat", "code", "research"}
+var allModes = []string{"normal", "code", "research"}
 
 // Parse reads a SKILL.md with optional frontmatter (name, description, modes, keywords).
 func Parse(dirName, path, text string) Skill {
@@ -39,7 +39,14 @@ func Parse(dirName, path, text string) Skill {
 				case "description":
 					s.Description = v
 				case "modes":
-					s.Modes = list(v)
+					for _, m := range list(v) {
+						if m == "chat" {
+							m = "normal"
+						} else if m == "coding" {
+							m = "code"
+						}
+						s.Modes = append(s.Modes, m)
+					}
 				case "keywords":
 					s.Keywords = list(v)
 				}

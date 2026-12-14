@@ -222,7 +222,11 @@ func (a *Agent) Resume(s Session) {
 
 // Clear starts a new session.
 func (a *Agent) Clear() {
+	a.mu.Lock()
 	a.Session, a.SessionTitle, a.history, a.checkpoints, a.lastInput, a.episodeLen = "", "", nil, nil, 0, 0
+	a.Usage = provider.Usage{}
+	a.SessionCostUSD, a.budgetWarned = 0, false
+	a.mu.Unlock()
 	a.Tools.Todos = nil
 	a.doom = runtime.Doom{}
 }
@@ -258,20 +262,104 @@ func (a *Agent) RenderHistory(lastN int) string {
 					continue
 				}
 				if m.Role == "user" {
-					fmt.Fprintf(&b, "\n%s %s\n", ui.Gold("›"), txt)
+					fmt.Fprintf(&b, "\n%s %s\n", ui.UserLabel(), txt)
 				} else {
 					rendered := txt
 					if ui.Color {
 						rendered = ui.RenderMarkdown(txt, 100)
 					}
-					fmt.Fprintf(&b, "\n%s\n", rendered)
+					fmt.Fprintf(&b, "\n%s\n%s\n", ui.AssistantLabel(), rendered)
+				}
+			case "image":
+				if blk.Source != nil {
+					fmt.Fprintf(&b, "  %s\n", ui.Dim("[image: "+blk.Source.MediaType+"]"))
 				}
 			case "tool_use":
-				fmt.Fprintf(&b, "%s\n", ui.Dim("  → "+blk.Name+" "+trunc(string(blk.Input), 90)))
+				fmt.Fprintf(&b, "  %s\n", ui.ToolCallLine(blk.Name, trunc(string(blk.Input), 90)))
 			}
 		}
 	}
 	return strings.TrimSpace(b.String())
+}
+
+// Fork creates a branched session copy from the current conversation history
+// so the original session file on disk remains untouched.
+func (a *Agent) Fork(newTitle string) (oldID, forkedID string, err error) {
+	a.histMu.RLock()
+	hasHist := len(a.history) > 0
+	a.histMu.RUnlock()
+	if !hasHist {
+		return "", "", fmt.Errorf("nothing to fork in empty session")
+	}
+	oldID = a.Session
+	forkedID = newID()
+	if forkedID == oldID {
+		forkedID += "_fork"
+	}
+	baseTitle := or(a.SessionTitle, title(a.history))
+	a.mu.Lock()
+	a.Session = forkedID
+	a.created = time.Now()
+	if t := strings.TrimSpace(newTitle); t != "" {
+		a.SessionTitle = t
+	} else {
+		a.SessionTitle = "fork: " + baseTitle
+	}
+	a.checkpoints = nil
+	a.Usage = provider.Usage{}
+	a.SessionCostUSD, a.budgetWarned = 0, false
+	a.mu.Unlock()
+	a.save()
+	return oldID, forkedID, nil
+}
+
+// SessionSearchHit represents one matching saved session from full-transcript search.
+type SessionSearchHit struct {
+	Session      Session
+	MatchCount   int
+	MatchPreview string
+}
+
+// SearchSessions performs case-insensitive search across session IDs, titles,
+// and full message transcripts (text, thinking, tool calls, tool outputs).
+func SearchSessions(sessions []Session, query string) []SessionSearchHit {
+	q := strings.ToLower(strings.TrimSpace(query))
+	if q == "" {
+		return nil
+	}
+	var hits []SessionSearchHit
+	for _, s := range sessions {
+		count := 0
+		preview := ""
+		addMatch := func(src string) {
+			low := strings.ToLower(src)
+			n := strings.Count(low, q)
+			if n == 0 {
+				return
+			}
+			count += n
+			if preview == "" {
+				idx := strings.Index(low, q)
+				start := max(0, idx-30)
+				end := min(len(src), idx+len(q)+50)
+				preview = oneLine(src[start:end], 90)
+			}
+		}
+		addMatch(s.ID)
+		addMatch(s.Title)
+		for _, m := range s.History {
+			for _, blk := range m.Content {
+				addMatch(blk.Text)
+				addMatch(blk.Thinking)
+				addMatch(blk.Name)
+				addMatch(blk.Content)
+			}
+		}
+		if count > 0 {
+			hits = append(hits, SessionSearchHit{Session: s, MatchCount: count, MatchPreview: preview})
+		}
+	}
+	return hits
 }
 
 func title(h []provider.Message) string {

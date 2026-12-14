@@ -12,8 +12,8 @@ var heldOut = []struct {
 	risky      bool
 	pack       string
 }{
-	{"hello!", "chat", false, ""},
-	{"write a limerick about cats", "chat", false, ""},
+	{"hello!", "normal", false, ""},
+	{"write a limerick about cats", "normal", false, ""},
 	{"fix the failing test in parser.go", "code", false, "fs"},
 	{"where is the http server started", "code", false, "search"},
 	{"run the benchmarks", "code", false, "shell"},

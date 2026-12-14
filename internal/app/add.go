@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"context"
@@ -52,9 +52,9 @@ func addUsage() string {
 	return strings.TrimSpace(`
 Usage:
   aurum add mcp <name> [--transport stdio|http|sse] [--command cmd] [--arg a] [--env K=V] [--url u] [--header "K: V"] [--bearer-env ENV] [--oauth] [--project]
-  aurum add provider <name> [--type anthropic-compatible|openai-compatible] [--base-url u] [--model m] [--key k | --key-env ENV] [--context N] [--default]
-  aurum add skill <name> [--from path] [--description d] [--keywords k1,k2] [--modes code,research] [--global]
-  aurum add sandbox <provider> [--type local|docker|daytona|modal|e2b|nebius] [--base-url u] [--image img] [--key k | --key-env ENV] [--sandbox-id id] [--default]
+  aurum add provider <name> [--type anthropic-compatible|openai-compatible|openai-responses] [--api chat|responses] [--base-url u] [--model m] [--key k | --key-env ENV] [--context N] [--default]
+  aurum add skill <name> [--from path] [--description d] [--keywords k1,k2] [--modes code,research] [--global] [--home dir]
+  aurum add sandbox <provider> [--type local|docker|daytona|modal|e2b|nebius|brickie] [--base-url u] [--image img] [--key k | --key-env ENV] [--sandbox-id id] [--default]
 `)
 }
 
@@ -184,7 +184,8 @@ func (ap *app) addMCPCmd(args []string) int {
 func (ap *app) addProviderCmd(args []string) int {
 	fs := flag.NewFlagSet("add provider", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	kind := fs.String("type", "openai-compatible", "anthropic-compatible | openai-compatible")
+	kind := fs.String("type", "openai-compatible", "anthropic-compatible | openai-compatible | openai-responses")
+	apiMode := fs.String("api", "", "wire API for OpenAI providers: chat or responses")
 	baseURL := fs.String("base-url", "", "base URL")
 	model := fs.String("model", "", "default model ID")
 	smallModel := fs.String("small-model", "", "small model ID (optional)")
@@ -218,6 +219,7 @@ func (ap *app) addProviderCmd(args []string) int {
 	ap.cfg.Providers[name] = config.CustomProvider{
 		Name:          name,
 		Type:          *kind,
+		API:           *apiMode,
 		BaseURL:       *baseURL,
 		Model:         *model,
 		SmallModel:    *smallModel,
@@ -243,8 +245,9 @@ func (ap *app) addSkillCmd(args []string) int {
 	from := fs.String("from", "", "local directory or SKILL.md path to copy")
 	desc := fs.String("description", "", "short skill description")
 	keywords := fs.String("keywords", "", "comma-separated routing keywords")
-	modes := fs.String("modes", "code,research", "comma-separated modes (chat,code,research)")
-	global := fs.Bool("global", false, "install to ~/.aurum/skills instead of .aurum/skills")
+	modes := fs.String("modes", "code,research", "comma-separated modes (normal,code,research)")
+	global := fs.Bool("global", false, "install to global skill home (~/.agents/skills) instead of .aurum/skills")
+	skillHome := fs.String("home", "", "override target skills directory")
 	pos, err := parseAnyOrder(fs, args)
 	if err != nil {
 		return 2
@@ -263,7 +266,10 @@ func (ap *app) addSkillCmd(args []string) int {
 	name := pos[0]
 	baseDir := filepath.Join(ap.cwd, ".aurum", "skills")
 	if *global {
-		baseDir = filepath.Join(ap.base, "skills")
+		baseDir = ap.globalSkillHome()
+	}
+	if *skillHome != "" {
+		baseDir = *skillHome
 	}
 	destDir := filepath.Join(baseDir, name)
 	if *from != "" {
@@ -367,7 +373,7 @@ func (ap *app) interactiveAdd(kind string) {
 func (ap *app) addSandboxCmd(args []string) int {
 	fs := flag.NewFlagSet("add sandbox", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	kind := fs.String("type", "", "local | docker | daytona | modal | e2b | nebius")
+	kind := fs.String("type", "", "local | docker | daytona | modal | e2b | nebius | brickie")
 	baseURL := fs.String("base-url", "", "API endpoint URL (optional)")
 	image := fs.String("image", "", "container image, snapshot, or template")
 	key := fs.String("key", "", "API key stored in config.toml (0600)")
@@ -420,7 +426,7 @@ func (ap *app) addSandboxCmd(args []string) int {
 }
 
 func (ap *app) interactiveAddSandbox() error {
-	prov, err := tools.Pick("sandbox provider", []string{"local", "docker", "daytona", "modal", "e2b", "nebius"}, false)
+	prov, err := tools.Pick("sandbox provider", []string{"local", "docker", "daytona", "modal", "e2b", "nebius", "brickie"}, false)
 	if err != nil {
 		return err
 	}
@@ -430,7 +436,7 @@ func (ap *app) interactiveAddSandbox() error {
 			args = append(args, "--image", img)
 		}
 	}
-	if prov == "daytona" || prov == "modal" || prov == "e2b" || prov == "nebius" {
+	if prov == "daytona" || prov == "modal" || prov == "e2b" || prov == "nebius" || prov == "brickie" {
 		if base := promptLine("Base URL override (optional): "); base != "" {
 			args = append(args, "--base-url", base)
 		}
@@ -548,7 +554,7 @@ func (ap *app) interactiveAddSkill() error {
 	}
 	desc := promptLine("Description: ")
 	kw := promptLine("Keywords (comma-separated): ")
-	scope, _ := tools.Pick("scope", []string{"project (.aurum/skills)", "global (~/.aurum/skills)"}, false)
+	scope, _ := tools.Pick("scope", []string{"project (.aurum/skills)", "global (~/.agents/skills)", "aurum (~/.aurum/skills)"}, false)
 	args := []string{name}
 	if desc != "" {
 		args = append(args, "--description", desc)
@@ -558,12 +564,37 @@ func (ap *app) interactiveAddSkill() error {
 	}
 	if strings.HasPrefix(scope, "global") {
 		args = append(args, "--global")
+	} else if strings.HasPrefix(scope, "aurum") {
+		args = append(args, "--home", filepath.Join(ap.base, "skills"))
 	}
 	if code := ap.addSkillCmd(args); code != 0 {
 		return fmt.Errorf("failed to create skill")
 	}
 	if ap.router != nil {
-		ap.router.Skills = skills.Load(agent.SkillDirs(ap.cwd, ap.home, ap.base)...)
+		ap.router.Skills = skills.Load(ap.skillDirs(ap.cwd)...)
 	}
 	return nil
+}
+
+func (ap *app) globalSkillHome() string {
+	if h := os.Getenv("AURUM_SKILLS_HOME"); h != "" {
+		return h
+	}
+	if ap.cfg.SkillsHome != "" {
+		return ap.cfg.SkillsHome
+	}
+	return filepath.Join(ap.home, ".agents", "skills")
+}
+
+func (ap *app) skillDirs(cwd string) []string {
+	dirs := agent.SkillDirs(cwd, ap.home, ap.base)
+	if gh := ap.globalSkillHome(); gh != "" {
+		dirs = append([]string{
+			filepath.Join(cwd, ".aurum", "skills"),
+			filepath.Join(cwd, ".agents", "skills"),
+			filepath.Join(cwd, ".claude", "skills"),
+			gh,
+		}, dirs[3:]...)
+	}
+	return dirs
 }
