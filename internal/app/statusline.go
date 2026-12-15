@@ -353,7 +353,7 @@ func (ap *app) completeInput(before string) ([]tui.Item, int) {
 			{Text: "/queue", Desc: "manage local/Hatchet queue & crons"},
 			{Text: "/harness", Desc: "customize prompts, components, and safety"},
 			{Text: "/safety", Desc: "configure auto approval classifier (onnx/clef/jev)"},
-			{Text: "/eval", Desc: "router calibration ECE & harness telemetry", Submit: true},
+			{Text: "/eval", Desc: "router ECE, safety red-team & harness evals (--all)"},
 			{Text: "/agents", Desc: "list or run sub-agent workflows"},
 			{Text: "/resume", Desc: "resume a saved session (or last)"},
 			{Text: "/search", Desc: "search full transcripts across saved sessions"},

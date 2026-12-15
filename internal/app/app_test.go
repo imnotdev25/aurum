@@ -484,3 +484,14 @@ func TestUpdateSHA256VerificationAndRollback(t *testing.T) {
 		t.Fatalf("expected rolled back old binary, got %q", cur)
 	}
 }
+
+func TestEvalAllCommand(t *testing.T) {
+	dir := t.TempDir()
+	ap := &app{
+		cwd:    dir,
+		base:   dir,
+		router: router.New(nil),
+	}
+	// Smoke-test --all flag parsing & execution across router, safety, and offline harness.
+	ap.evalCommand("--all")
+}

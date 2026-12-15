@@ -20,7 +20,14 @@ func TestEvaluateSplitProducesCalibrationMetrics(t *testing.T) {
 		t.Fatalf("expected %d pack F1 scores, got %d", len(Packs), len(rep.PackF1))
 	}
 	formatted := FormatReport(rep)
+	t.Log("\n" + formatted)
 	if !strings.Contains(formatted, "mode accuracy:") || !strings.Contains(formatted, "ECE:") {
 		t.Fatalf("unexpected formatted report:\n%s", formatted)
+	}
+	if rep.PackF1["interact"] <= 0 {
+		t.Fatalf("expected non-zero interact pack F1, got %.2f", rep.PackF1["interact"])
+	}
+	if rep.PackF1["search"] < 0.50 {
+		t.Fatalf("expected search pack F1 >= 0.50, got %.2f", rep.PackF1["search"])
 	}
 }

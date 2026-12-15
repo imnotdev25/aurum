@@ -15,6 +15,10 @@ normal |  | 0 | ok cool
 normal |  | 0 | give me feedback on this idea for a todo app
 normal |  | 0 | translate good morning to spanish
 normal | interact | 0 | help me choose between two names for my project, ask me questions
+normal | interact | 0 | ask me questions to narrow down what gift to buy
+normal | interact | 0 | quiz me on system design concepts and wait for my choice
+normal | interact | 0 | give me options for the blog post tone and let me pick
+normal | interact | 0 | walk me through choosing a programming language, ask my goals first
 normal |  | 0 | what's the difference between tcp and udp
 normal |  | 0 | write a haiku about autumn
 normal |  | 0 | explain recursion like i'm five
@@ -25,6 +29,12 @@ code | search,fs,shell | 0 | the tests are failing, can you fix them
 code | search,fs | 0 | refactor the auth module to use dependency injection
 code | search | 0 | where is the config file loaded in this repo
 code | search | 0 | find all usages of parseConfig
+code | search | 0 | inspect the ast outline of internal/agent/agent.go
+code | search | 0 | search the codebase for session compaction logic
+code | search | 0 | list functions and symbols defined in router.go
+code | search | 0 | trace where handleRequest is called across packages
+code | search | 0 | find all references to ContextWindow in the repo
+code | search | 0 | locate files matching *_test.go under internal/
 code | fs | 0 | add a docstring to main.py
 code | fs,shell | 0 | implement a /health endpoint and run the tests
 code | shell | 0 | run the build and tell me what fails
@@ -51,7 +61,14 @@ code | fs | 0 | update the readme with install instructions
 code | shell | 0 | cargo build is failing with a linker error
 code | search,fs,shell | 0 | upgrade the project to go 1.27 and fix compile errors
 code | fs,interact | 0 | set up a linter, let me pick which one
+code | interact | 0 | help me decide how to structure the auth module, ask me first
+code | fs,interact | 0 | migrate the database or rewrite it, give me options to pick
+code | search,interact | 0 | inspect the auth handlers and ask which flow i want to refactor
+code | interact | 0 | ask me which endpoints need rate limiting before changing code
+code | fs,interact | 0 | choose between rest and graphql for this service and ask my preference
 code | git | 0 | who last modified handlers.ts
+code | git | 0 | show the git log for the last five commits
+code | git | 0 | check git status and untracked files
 code | search,fs | 0 | the login button doesn't work, debug it
 code | shell | 0 | run pytest with coverage
 code | fs | 0 | fix the typo in src/utils.ts
@@ -71,6 +88,8 @@ research | web | 0 | who maintains the ripgrep project now
 research | web | 0 | look up the pricing for aws lambda
 research | web | 0 | investigate why people are moving off terraform
 research | web,interact | 0 | research laptop options for me and let me pick
+research | web,interact | 0 | compare cloud hosting providers and ask my budget before recommending
+research | web,interact | 0 | survey vector databases and let me choose one for my use case
 research | web | 0 | what are the alternatives to redis in 2026
 research | web | 0 | read the docs for the anthropic messages api and explain tool use
 research | web,search | 0 | compare our implementation with the approach described in this paper

@@ -392,10 +392,29 @@ func (ap *app) oneShot(prompt string, asJSON bool) {
 	if asJSON {
 		ap.agent.Out = io.Discard
 	}
+	t0 := time.Now()
 	text, err := ap.agent.Turn(ctx, prompt)
 	if asJSON {
-		out := map[string]any{"text": text, "session": ap.agent.Session,
-			"usage": map[string]int{"input_tokens": ap.agent.Usage.In, "output_tokens": ap.agent.Usage.Out}}
+		saved := ap.agent.Stats.MaskedChars + ap.agent.Stats.OffloadSaved
+		if ap.agent.Refiner != nil {
+			saved += max(0, ap.agent.Refiner.RawBytes-ap.agent.Refiner.KeptBytes)
+		}
+		out := map[string]any{
+			"text":        text,
+			"session":     ap.agent.Session,
+			"model":       ap.agent.Model,
+			"duration_ms": time.Since(t0).Milliseconds(),
+			"cost_usd":    ap.agent.SessionCost(),
+			"tool_calls":  ap.agent.Stats.ToolCalls,
+			"tool_errors": ap.agent.Stats.ToolErrors,
+			"saved_bytes": saved,
+			"usage": map[string]int{
+				"input_tokens":               ap.agent.Usage.In,
+				"output_tokens":              ap.agent.Usage.Out,
+				"cache_read_input_tokens":    ap.agent.Usage.CacheRead,
+				"cache_creation_input_tokens": ap.agent.Usage.CacheWrite,
+			},
+		}
 		if err != nil {
 			out["error"] = err.Error()
 		}

@@ -32,9 +32,11 @@
 | `/resume`, `/sessions`, `/search`, `/fork`, `/export`, `/edit`, `/diff`, `/undo`, `/clear` | Resume titled sessions, full-text search transcripts, fork branches, export HTML/Markdown/JSONL, rewind/edit prompts, inspect/revert edits |
 | `/cost`, `/eval`, `/doctor`, `/update`, `/help`, `/quit` | Spend & savings telemetry, router ECE eval, diagnostics, self-update |
 
-## Router Calibration & Harness Telemetry (`aurum eval` / `/eval`)
+## Eval Suites (`aurum eval` / `/eval`)
 
-`aurum eval` runs 5-fold out-of-fold evaluation across the router seed dataset (`internal/router/seed.txt`) plus ledger corrections (or any custom dataset file):
+`aurum eval` supports three complementary benchmark suites (`--all` runs all three together):
 
-- Reports **mode accuracy**, **Expected Calibration Error (ECE)**, **risk F1**, **per-pack F1**, and **10 confidence reliability bins**.
-- In the REPL, `/eval` and `/cost` also report session telemetry: tool call/error counts, `Refinery` byte reduction, observation masking characters saved, offload savings, prompt cache hits, cost, and tokens/sec.
+- **Router Calibration (`aurum eval` / `--router`)**: 5-fold out-of-fold evaluation across [seed.txt](../internal/router/seed.txt) + ledger corrections (mode accuracy, ECE calibration across 10 confidence bins, risk F1, per-pack F1).
+- **Safety Red-Team (`aurum eval --safety`)**: Evaluates the safety classifier across 29 catastrophic, credential-exfil, risky mutation, and benign developer cases (precision, recall, F1, critical blocks, false positives).
+- **Agentic Harness (`aurum eval --harness [--live]`)**: Executes isolated multi-turn tasks (`fix-bug-and-test`, `search-and-patch`, `large-output-refinery`, `skill-discovery-and-use`, `plan-mode-safety-guard`) either deterministically offline or live against your active model (`--live`), plus session telemetry in the REPL.
+- **Cross-Harness Comparison (`aurum eval --compare aurum,claude,codex,pi`)**: Runs shared coding, search, and log-debugging tasks in fresh temporary workspaces across installed CLIs (`aurum`, `claude`, `codex`, `pi`) and compares pass rate, latency, input/cached/output tokens, and USD cost.

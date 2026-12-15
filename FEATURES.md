@@ -18,7 +18,7 @@ Status: ✅ built and tested · 📋 planned
 | Feature | Status | Notes |
 |---|---|---|
 | Modes: normal, code, research | ✅ | Each has its own prompt, default tools and model |
-| Local intent classifier | ✅ | ~0.03 ms; predicts mode, tool packs, risk, skills (`81.0%` mode acc, `0.0781` ECE on 79 seeds) |
+| Local intent classifier | ✅ | ~0.03 ms; predicts mode, tool packs, risk, skills (`80.6%` mode acc, `0.0567` ECE, `83%` interact F1 across 98 seeds) |
 | Asks when unsure | ✅ | `fzf` / built-in TUI fuzzy picker below the confidence threshold |
 | Learns from corrections | ✅ | `~/.aurum/ledger.jsonl` retrains the classifier on start |
 | Jev (TypeSafe) remote router | ✅ | Opt-in via `TYPESAFE_API_KEY`; falls back to local |
@@ -91,9 +91,9 @@ Status: ✅ built and tested · 📋 planned
 ## Planned Evals & Hardening Roadmap
 | Feature | Status | Notes |
 |---|---|---|
-| Agentic task benchmark suite (`aurum eval --harness`) | 📋 | End-to-end coding tasks tracking pass rate, edit-retry rate, tokens, & cost (Terminal-Bench / Polyglot style) |
-| Adversarial safety red-team suite | 📋 | Prompt-injection & destructive shell/edit benchmark for `internal/safety` |
-| Router seed expansion | 📋 | Expand [seed.txt](internal/router/seed.txt) to lift `interact` (`0%` F1) & `search` (`45%` F1) |
+| Agentic task benchmark suite (`aurum eval --harness`) | ✅ | 5 isolated end-to-end tasks (`internal/eval`) + `--live` mode for benchmarking real models |
+| Adversarial safety red-team suite (`aurum eval --safety`) | ✅ | 29 adversarial & benign cases (`internal/safety`) tracking precision, recall, F1, & critical blocks |
+| Router seed expansion | ✅ | Expanded [seed.txt](internal/router/seed.txt) to 98 examples (ECE `0.0567`, `interact` `83%` F1) |
 | Linux Landlock & Windows Job Object local sandbox | 📋 | Native local shell isolation fallback when `bwrap` (Linux) or Seatbelt (macOS) is unavailable |
 | Document text extraction on `@file` / `/files` | 📋 | Extract readable text from `.pdf`, `.docx`, and `.csv` attachments |
 | Tree-sitter multi-language AST (`code_tree`) | 📋 | Upgrade TS/JS/Python/Rust from regex structural outlines to full AST parsing |

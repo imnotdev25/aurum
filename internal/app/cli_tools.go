@@ -419,6 +419,7 @@ _aurum_complete() {
     export) COMPREPLY=( $(compgen -W "last --format -o" -- "${cur}") );;
     completion) COMPREPLY=( $(compgen -W "bash zsh fish" -- "${cur}") );;
     update) COMPREPLY=( $(compgen -W "--check --source --rollback --no-verify" -- "${cur}") );;
+    eval) COMPREPLY=( $(compgen -W "--router --safety --harness --live --all --compare --timeout" -- "${cur}") );;
     queue) COMPREPLY=( $(compgen -W "status backend trigger" -- "${cur}") );;
     *)
       case "${prev}" in
@@ -483,6 +484,7 @@ _aurum() {
         export) _values 'format' html markdown jsonl last ;;
         completion) _values 'shell' bash zsh fish ;;
         update) _values 'flags' --check --source --rollback --no-verify ;;
+        eval) _values 'flags' --router --safety --harness --live --all --compare --timeout ;;
       esac
       ;;
   esac

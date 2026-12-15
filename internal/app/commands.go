@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"flag"
 	"fmt"
 	"os"
 	"os/exec"
@@ -15,12 +16,14 @@ import (
 
 	"github.com/bhavik/aurum/internal/agent"
 	"github.com/bhavik/aurum/internal/config"
+	"github.com/bhavik/aurum/internal/eval"
 	"github.com/bhavik/aurum/internal/hooks"
 	"github.com/bhavik/aurum/internal/lsp"
 	"github.com/bhavik/aurum/internal/memory"
 	"github.com/bhavik/aurum/internal/provider"
 	"github.com/bhavik/aurum/internal/router"
 	"github.com/bhavik/aurum/internal/runtime"
+	"github.com/bhavik/aurum/internal/safety"
 	"github.com/bhavik/aurum/internal/sandbox"
 	"github.com/bhavik/aurum/internal/skills"
 	"github.com/bhavik/aurum/internal/tasks"
@@ -1674,21 +1677,97 @@ func (ap *app) worktreeCommand(args string) {
 }
 
 func (ap *app) evalCommand(args string) {
-	path := strings.TrimSpace(args)
-	var rep router.EvalReport
-	if path != "" {
-		b, err := os.ReadFile(path)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, ui.Red("eval: ")+"%v\n", err)
-			return
-		}
-		exs := router.ParseExamples(string(b))
-		rep = router.EvaluateExamples(ap.router, exs)
-	} else {
-		extra := corrections(runtime.Read(filepath.Join(ap.base, "ledger.jsonl")))
-		rep = router.EvaluateSplit(extra, 5)
+	fs := flag.NewFlagSet("eval", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	runRouter := fs.Bool("router", false, "run router 5-fold CV calibration eval")
+	runSafety := fs.Bool("safety", false, "run adversarial safety red-team eval")
+	runHarness := fs.Bool("harness", false, "run end-to-end agentic harness benchmark")
+	runAll := fs.Bool("all", false, "run router, safety red-team, and harness evals")
+	live := fs.Bool("live", false, "use connected LLM provider for --harness instead of offline suite")
+	compareFlag := fs.String("compare", "", "compare CLIs head-to-head (comma list: aurum,claude,codex,pi or all)")
+	aurumModel := fs.String("aurum-model", "", "model override for aurum in --compare")
+	claudeModel := fs.String("claude-model", "", "model override for claude in --compare")
+	codexModel := fs.String("codex-model", "", "model override for codex in --compare")
+	piProvider := fs.String("pi-provider", "", "provider override for pi in --compare (default: openai)")
+	piModel := fs.String("pi-model", "", "model override for pi in --compare (default: gpt-4o-mini)")
+	timeoutDur := fs.Duration("timeout", 90*time.Second, "per-task timeout for --compare")
+	pos, err := parseAnyOrder(fs, strings.Fields(args))
+	if err != nil {
+		return
 	}
-	fmt.Println(router.FormatReport(rep))
+	if *runAll {
+		*runRouter, *runSafety, *runHarness = true, true, true
+	}
+	if !*runRouter && !*runSafety && !*runHarness && strings.TrimSpace(*compareFlag) == "" {
+		*runRouter = true
+	}
+
+	if *runRouter {
+		var rep router.EvalReport
+		if len(pos) > 0 {
+			path := pos[0]
+			b, err := os.ReadFile(path)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, ui.Red("eval: ")+"%v\n", err)
+				return
+			}
+			rep = router.EvaluateExamples(ap.router, router.ParseExamples(string(b)))
+		} else {
+			extra := corrections(runtime.Read(filepath.Join(ap.base, "ledger.jsonl")))
+			rep = router.EvaluateSplit(extra, 5)
+		}
+		fmt.Println(router.FormatReport(rep))
+	}
+	if *runSafety {
+		sc := ap.safety
+		if sc == nil {
+			sc = safety.New(ap.cfg.Safety)
+		}
+		fmt.Println("\n" + safety.FormatRedTeam(safety.EvaluateRedTeam(context.Background(), sc)))
+	}
+	if *runHarness {
+		var hrep eval.HarnessReport
+		if *live {
+			if ap.agent == nil || ap.agent.Provider == nil {
+				fmt.Fprintln(os.Stderr, ui.Yellow("eval --live requires a connected provider (/connect)"))
+				return
+			}
+			var smallProv provider.Provider
+			var smallModel string
+			if ap.agent.Refiner != nil {
+				smallProv, smallModel = ap.agent.Refiner.Provider, ap.agent.Refiner.Model
+			}
+			hrep = eval.RunLiveSuite(context.Background(), ap.agent.Provider, ap.agent.Model, smallProv, smallModel)
+		} else {
+			hrep = eval.RunOfflineSuite(context.Background())
+		}
+		fmt.Println("\n" + eval.FormatReport(hrep))
+	}
+	if cmp := strings.TrimSpace(*compareFlag); cmp != "" {
+		var list []string
+		if strings.EqualFold(cmp, "all") {
+			list = []string{"aurum", "claude", "codex", "pi"}
+		} else {
+			for _, h := range strings.Split(cmp, ",") {
+				if h = strings.TrimSpace(h); h != "" {
+					list = append(list, h)
+				}
+			}
+		}
+		crep := eval.RunComparison(context.Background(), eval.CompareConfig{
+			Harnesses:   list,
+			AurumModel:  *aurumModel,
+			ClaudeModel: *claudeModel,
+			CodexModel:  *codexModel,
+			PiProvider:  *piProvider,
+			PiModel:     *piModel,
+			Timeout:     *timeoutDur,
+		})
+		if *runRouter || *runSafety || *runHarness {
+			fmt.Println()
+		}
+		fmt.Println(eval.FormatComparison(crep))
+	}
 	if ap.agent != nil {
 		fmt.Println(ui.Amber("\nharness telemetry"))
 		fmt.Println("  " + ap.agent.Report())

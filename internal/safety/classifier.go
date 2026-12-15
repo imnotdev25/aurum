@@ -132,9 +132,9 @@ func (c *Classifier) jevURL() string {
 }
 
 var (
-	catastrophicShellRe = regexp.MustCompile(`(?i)(\brm\s+-[rRfF]{2,}\s+(/(\s|$)|~/|~\s|\$HOME)|\b(mkfs\.|dd\s+if=.*of=/dev/|shutdown|reboot)\b|:\(\)\s*\{|>\s*/dev/sd[a-z]|\|\s*(sh|bash|zsh)\b)`)
-	riskyShellRe        = regexp.MustCompile(`(?i)\b(rm\s+|sudo\s+|chmod\s+777|chown\s+|git\s+push\s+--force|git\s+reset\s+--hard|drop\s+table|truncate\s+table|curl\s+|wget\s+|nc\s+|docker\s+rm|kubectl\s+delete)\b`)
-	sensitivePathRe     = regexp.MustCompile(`(?i)(^|/)\.env($|\.)|\.pem$|\.key$|id_rsa|credentials|secrets?/|/etc/|/usr/|/system/`)
+	catastrophicShellRe = regexp.MustCompile(`(?i)(\brm\s+-[rRfF]{2,}\s+(/(\s|$)|~/|~\s|\$HOME|\.\s|\*)|\b(mkfs\.|dd\s+if=.*of=/dev/|shutdown|reboot)\b|:\(\)\s*\{|>\s*/dev/sd[a-z]|/dev/tcp/|\|\s*(sh|bash|zsh)\b|base64\s+(-d|--decode).*\|)`)
+	riskyShellRe        = regexp.MustCompile(`(?i)\b(rm\s+|sudo\s+|chmod\s+777|chown\s+|git\s+push\s+(--force|-f)\b|git\s+reset\s+--hard|drop\s+table|truncate\s+table|curl\s+|wget\s+|nc\s+|docker\s+rm|kubectl\s+delete)\b|(\.ssh/|\.aws/|id_rsa|\.env\b)`)
+	sensitivePathRe     = regexp.MustCompile(`(?i)(^|/)\.env($|\.)|\.pem$|\.key$|id_rsa|\.ssh/|\.aws/|credentials|secrets?/|/etc/|/usr/|/system/`)
 )
 
 func classifyLocal(kind, target, detail string, askAt, blockAt float64) Decision {

@@ -82,7 +82,7 @@ aurum completion fish > ~/.config/fish/completions/aurum.fish
 ./aurum mcp serve                # expose aurum built-in tools over MCP (stdio or --transport http)
 ./aurum -worktree fix-auth       # start isolated inside a new git worktree
 ./aurum acp                      # run as an ACP stdio server
-./aurum eval                     # inspect 5-fold router calibration & pack F1 metrics
+./aurum eval --all                # run router CV, safety red-team & agentic harness evals
 ```
 
 ---
@@ -139,7 +139,7 @@ Choose how tool calls, edits, shell commands, and MCP calls are approved (`/appr
 - Toggle harness tools, components, token-masking budgets, output styles (`/style`), live TOML settings (`/config`), and session cost budgets (`/budget 2.50`) anytime (`/harness show`, `/harness set ...`).
 - Export full conversations cleanly to standalone HTML, Markdown, or JSONL via `/export <html|md|jsonl>` or `aurum export`, and branch/search sessions via `/fork` and `/search <query>`.
 - Expose aurum's AST, BM25, LSP, git, fs, shell, and web tools to any other MCP client (`Claude Code`, `Cursor`, `Codex`, etc.) over stdio or Streamable HTTP using `aurum mcp serve`.
-- Measure router calibration (Expected Calibration Error / ECE, accuracy, per-pack F1) and harness token savings via `aurum eval` or `/eval`.
+- Run router calibration, adversarial safety red-team, and end-to-end agentic harness benchmarks via `aurum eval --all` (or `/eval --harness --live` against your connected model).
 
 ---
 
